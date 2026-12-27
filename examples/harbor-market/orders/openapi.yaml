@@ -1,0 +1,25 @@
+openapi: 3.0.3
+info:
+  title: Harbor Market Orders
+  version: 1.0.0
+paths:
+  /v1/orders:
+    post:
+      operationId: createOrder
+      summary: Create an order
+      responses:
+        "201":
+          description: created
+    get:
+      operationId: listOrders
+      summary: List orders
+      responses:
+        "200":
+          description: ok
+  /v1/orders/{id}:
+    get:
+      operationId: getOrder
+      summary: Fetch one order
+      responses:
+        "200":
+          description: ok

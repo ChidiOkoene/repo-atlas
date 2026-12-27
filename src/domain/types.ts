@@ -1,0 +1,168 @@
+export type NodeKind = "service" | "datastore" | "queue" | "external";
+
+export type DatastoreKind =
+  | "postgres"
+  | "mysql"
+  | "mongodb"
+  | "redis"
+  | "sqlite"
+  | "unknown";
+
+export type QueueKind = "kafka" | "redis" | "rabbitmq" | "sqs" | "unknown";
+
+export type Protocol = "http" | "grpc" | "queue" | "db" | "infra";
+
+export type EdgeKind =
+  | "http"
+  | "grpc"
+  | "queue-publish"
+  | "queue-subscribe"
+  | "db-access"
+  | "depends-on";
+
+export type Language = "typescript" | "javascript" | "python" | "go" | "unknown";
+
+export interface Evidence {
+  file: string;
+  line: number;
+  snippet: string;
+  extractor: string;
+}
+
+export interface Endpoint {
+  id: string;
+  serviceId: string;
+  protocol: Protocol;
+  method?: string;
+  path?: string;
+  operationId?: string;
+  summary?: string;
+  evidence: Evidence[];
+}
+
+export interface ServiceNode {
+  id: string;
+  kind: "service";
+  name: string;
+  repoPath: string;
+  language: Language;
+  description?: string;
+  ports: number[];
+  endpoints: Endpoint[];
+  evidence: Evidence[];
+}
+
+export interface DatastoreNode {
+  id: string;
+  kind: "datastore";
+  name: string;
+  datastoreKind: DatastoreKind;
+  evidence: Evidence[];
+}
+
+export interface QueueNode {
+  id: string;
+  kind: "queue";
+  name: string;
+  queueKind: QueueKind;
+  broker?: string;
+  evidence: Evidence[];
+}
+
+export interface ExternalNode {
+  id: string;
+  kind: "external";
+  name: string;
+  evidence: Evidence[];
+}
+
+export type GraphNode = ServiceNode | DatastoreNode | QueueNode | ExternalNode;
+
+export interface Edge {
+  id: string;
+  from: string;
+  to: string;
+  kind: EdgeKind;
+  contract?: string;
+  evidence: Evidence[];
+}
+
+export type DriftKind = "added" | "removed" | "changed";
+
+export interface DriftEvent {
+  id: string;
+  kind: DriftKind;
+  targetId: string;
+  summary: string;
+  evidence: Evidence[];
+}
+
+export interface AtlasGraph {
+  version: "1";
+  generatedAt: string;
+  workspace: string;
+  firm: string;
+  services: ServiceNode[];
+  datastores: DatastoreNode[];
+  queues: QueueNode[];
+  externals: ExternalNode[];
+  edges: Edge[];
+}
+
+export interface BlastRadiusReport {
+  serviceId: string;
+  serviceName: string;
+  upstreamServices: string[];
+  downstreamServices: string[];
+  transitiveDownstreamServices: string[];
+  datastores: string[];
+  queues: string[];
+  externals: string[];
+  exposedContracts: Endpoint[];
+  consumedContracts: string[];
+  impactedFiles: string[];
+  edges: Edge[];
+}
+
+export interface WorkspaceConfig {
+  firm?: string;
+}
+
+export interface DiscoveredRepo {
+  id: string;
+  name: string;
+  absPath: string;
+  relPath: string;
+  language: Language;
+}
+
+export interface InfraNodeHint {
+  id: string;
+  name: string;
+  role: "service" | "datastore" | "queue" | "external";
+  datastoreKind?: DatastoreKind;
+  queueKind?: QueueKind;
+  evidence: Evidence;
+}
+
+export interface RawCall {
+  fromServiceId: string;
+  protocol: Protocol;
+  targetHint: string;
+  method?: string;
+  path?: string;
+  contract?: string;
+  evidence: Evidence;
+}
+
+export interface IngestInventory {
+  workspace: string;
+  firm: string;
+  repos: DiscoveredRepo[];
+  infraHints: InfraNodeHint[];
+  endpoints: Endpoint[];
+  calls: RawCall[];
+  envByService: Record<string, Record<string, string>>;
+  dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
+  portsByService: Record<string, number[]>;
+}

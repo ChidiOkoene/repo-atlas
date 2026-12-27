@@ -1,0 +1,6 @@
+[project]
+name = "harbor-orders"
+version = "1.0.0"
+description = "Harbor Market orders service"
+requires-python = ">=3.11"
+dependencies = ["fastapi", "httpx", "asyncpg"]

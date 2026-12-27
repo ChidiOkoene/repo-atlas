@@ -1,0 +1,34 @@
+{
+  "name": "repo-atlas",
+  "version": "0.1.0",
+  "description": "Firm-level multi-repo onboarding and architecture platform. Milestone 1: ingest, graph, vault, blast-radius CLI.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "repo-atlas": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "repo-atlas": "node dist/cli.js"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
