@@ -1,0 +1,19 @@
+openapi: 3.0.3
+info:
+  title: Harbor Market Gateway
+  version: 1.0.0
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Gateway health
+      responses:
+        "200":
+          description: ok
+  /v1/checkout:
+    post:
+      operationId: checkout
+      summary: Place an order and charge the customer
+      responses:
+        "202":
+          description: accepted

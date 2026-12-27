@@ -1,0 +1,132 @@
+import path from "node:path";
+import type { Endpoint, IngestInventory, InfraNodeHint, RawCall } from "../domain/types.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
+import { pathExists } from "../util/fs.js";
+import { findComposeFiles, parseComposeFile } from "./compose.js";
+import { discoverRepos, readWorkspaceConfig } from "./discover.js";
+import { findKubernetesFiles, parseKubernetesFile } from "./kubernetes.js";
+import { findOpenApiFiles, parseOpenApiFile } from "./openapi.js";
+import { extractSourceCalls } from "./source.js";
+
+export async function ingestWorkspace(workspaceInput: string): Promise<IngestInventory> {
+  const workspace = path.resolve(workspaceInput);
+  if (!(await pathExists(workspace))) {
+    throw new Error(`Workspace not found: ${workspace}`);
+  }
+
+  const warnings: IngestWarning[] = [];
+  const config = await readWorkspaceConfig(workspace, warnings);
+  const discovered = await discoverRepos(workspace);
+  warnings.push(...discovered.warnings);
+  const repos = discovered.repos;
+  const firm = config.firm ?? path.basename(workspace);
+
+  if (repos.length === 0) {
+    warnings.push(warning("no-services", "Workspace yielded 0 services"));
+  }
+
+  const hints: InfraNodeHint[] = [];
+  const envByService: Record<string, Record<string, string>> = {};
+  const dependsOn: IngestInventory["dependsOn"] = [];
+  const portsByService: Record<string, number[]> = {};
+
+  const composeRoots = [workspace, ...repos.map((repo) => repo.absPath)];
+  for (const composeFile of await findComposeFiles(composeRoots)) {
+    try {
+      const parsed = await parseComposeFile(workspace, composeFile);
+      warnings.push(...parsed.warnings);
+      mergeHints(hints, parsed.hints);
+      mergeEnv(envByService, parsed.envByService);
+      dependsOn.push(...parsed.dependsOn);
+      mergePorts(portsByService, parsed.portsByService);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("compose-parse", `Failed to parse Compose file: ${message}`, composeFile));
+    }
+  }
+
+  for (const k8sFile of await findKubernetesFiles(workspace)) {
+    try {
+      const parsed = await parseKubernetesFile(workspace, k8sFile);
+      warnings.push(...parsed.warnings);
+      mergeHints(hints, parsed.hints);
+      mergeEnv(envByService, parsed.envByService);
+      dependsOn.push(...parsed.dependsOn);
+      mergePorts(portsByService, parsed.portsByService);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("k8s-parse", `Failed to parse Kubernetes file: ${message}`, k8sFile));
+    }
+  }
+
+  const endpoints: Endpoint[] = [];
+  const calls: RawCall[] = [];
+
+  for (const repo of repos) {
+    try {
+      const openApiFiles = await findOpenApiFiles(repo.absPath);
+      for (const file of openApiFiles) {
+        const parsed = await parseOpenApiFile(workspace, repo.id, file);
+        endpoints.push(...parsed.endpoints);
+        warnings.push(...parsed.warnings);
+      }
+      const env = envByService[repo.id] ?? envByService[path.basename(repo.relPath)] ?? envByService[repo.name] ?? {};
+      const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env);
+      calls.push(...extracted.calls);
+      warnings.push(...extracted.warnings);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("repo-ingest", `Failed to ingest repository: ${message}`, repo.relPath));
+    }
+  }
+
+  return {
+    workspace,
+    firm,
+    repos,
+    infraHints: hints,
+    endpoints,
+    calls,
+    envByService,
+    dependsOn,
+    portsByService,
+    warnings,
+  };
+}
+
+function mergeHints(target: InfraNodeHint[], incoming: InfraNodeHint[]): void {
+  for (const hint of incoming) {
+    const existing = target.find((item) => item.id === hint.id);
+    if (!existing) {
+      target.push(hint);
+      continue;
+    }
+    if (existing.role === "service" && hint.role !== "service") {
+      existing.role = hint.role;
+      if (hint.datastoreKind) {
+        existing.datastoreKind = hint.datastoreKind;
+      }
+      if (hint.queueKind) {
+        existing.queueKind = hint.queueKind;
+      }
+    }
+  }
+}
+
+function mergeEnv(
+  target: Record<string, Record<string, string>>,
+  incoming: Record<string, Record<string, string>>,
+): void {
+  for (const [service, env] of Object.entries(incoming)) {
+    target[service] = { ...(target[service] ?? {}), ...env };
+  }
+}
+
+function mergePorts(
+  target: Record<string, number[]>,
+  incoming: Record<string, number[]>,
+): void {
+  for (const [service, ports] of Object.entries(incoming)) {
+    target[service] = [...new Set([...(target[service] ?? []), ...ports])].sort((a, b) => a - b);
+  }
+}

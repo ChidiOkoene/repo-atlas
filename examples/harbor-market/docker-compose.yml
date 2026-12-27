@@ -1,0 +1,58 @@
+services:
+  gateway:
+    build: ./gateway
+    ports:
+      - "8080:8080"
+    environment:
+      ORDERS_URL: http://orders:8081
+      PAYMENTS_URL: http://payments:8082
+    depends_on:
+      - orders
+      - payments
+
+  orders:
+    build: ./orders
+    ports:
+      - "8081:8081"
+    environment:
+      DATABASE_URL: postgres://orders:orders@postgres:5432/orders
+      PAYMENTS_URL: http://payments:8082
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      - postgres
+      - kafka
+      - payments
+
+  payments:
+    build: ./payments
+    ports:
+      - "8082:8082"
+    environment:
+      DATABASE_URL: postgres://payments:payments@postgres:5432/payments
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: kafka:9092
+      STRIPE_URL: https://api.stripe.example/v1
+    depends_on:
+      - postgres
+      - redis
+      - kafka
+
+  notifications:
+    build: ./notifications
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      - kafka
+      - redis
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: harbor
+
+  redis:
+    image: redis:7
+
+  kafka:
+    image: bitnami/kafka:3.7

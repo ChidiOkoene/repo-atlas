@@ -1,0 +1,25 @@
+openapi: 3.0.3
+info:
+  title: Harbor Market Payments
+  version: 1.0.0
+paths:
+  /v1/charges:
+    post:
+      operationId: createCharge
+      summary: Charge a customer for an order
+      responses:
+        "201":
+          description: created
+    get:
+      operationId: listCharges
+      summary: List charges
+      responses:
+        "200":
+          description: ok
+  /v1/charges/{id}:
+    get:
+      operationId: getCharge
+      summary: Fetch one charge
+      responses:
+        "200":
+          description: ok
