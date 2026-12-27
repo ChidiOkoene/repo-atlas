@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { AtlasGraph } from "./domain/types.js";
+import { formatWarnings } from "./domain/warnings.js";
 import { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
-import { buildGraph } from "./graph/build.js";
+import { buildGraph, isAtlasGraph } from "./graph/build.js";
+import { discoverRepos } from "./ingest/discover.js";
 import { ingestWorkspace } from "./ingest/pipeline.js";
+import { isInside } from "./util/fs.js";
 import { writeVault } from "./vault/render.js";
 
 export interface CliIo {
@@ -46,21 +48,48 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 async function runIngest(args: string[], io: CliIo): Promise<number> {
   const workspace = args.find((arg) => !arg.startsWith("-"));
   const out = flagValue(args, "--out");
+  const force = args.includes("--force");
   if (!workspace || !out) {
-    io.stderr.write("Usage: repo-atlas ingest <workspace> --out <vault>\n");
+    io.stderr.write("Usage: repo-atlas ingest <workspace> --out <vault> [--force]\n");
     return 1;
   }
-  const inventory = await ingestWorkspace(workspace);
+
+  const workspaceAbs = path.resolve(workspace);
+  const outAbs = path.resolve(out);
+  if (!force) {
+    if (outAbs === workspaceAbs) {
+      io.stderr.write("Refusing to write vault onto the workspace itself. Pass --force to override.\n");
+      return 1;
+    }
+    const discovered = await discoverRepos(workspaceAbs);
+    for (const repo of discovered.repos) {
+      if (isInside(repo.absPath, outAbs)) {
+        io.stderr.write(
+          `Refusing to write vault inside discovered service repo ${repo.relPath}. Pass --force to override.\n`,
+        );
+        return 1;
+      }
+    }
+  }
+
+  const inventory = await ingestWorkspace(workspaceAbs);
   const graph = buildGraph(inventory);
-  await writeVault(graph, path.resolve(out));
+  await writeVault(graph, outAbs);
   io.stdout.write(
-    `Wrote vault for ${graph.firm} to ${path.resolve(out)} (${graph.services.length} services, ${graph.edges.length} edges)\n`,
+    `Wrote vault for ${graph.firm} to ${outAbs} (${graph.services.length} services, ${graph.edges.length} edges)\n`,
   );
+  if (graph.services.length === 0) {
+    io.stderr.write("Warning: workspace yielded 0 services\n");
+  }
+  const warningText = formatWarnings(graph.warnings);
+  if (warningText) {
+    io.stderr.write(warningText);
+  }
   return 0;
 }
 
 async function runBlastRadius(args: string[], io: CliIo): Promise<number> {
-  const positional = args.filter((arg) => !arg.startsWith("-"));
+  const positional = positionalArgs(args);
   const graphPath = positional[0];
   const service = positional[1];
   if (!graphPath || !service) {
@@ -68,10 +97,24 @@ async function runBlastRadius(args: string[], io: CliIo): Promise<number> {
     return 1;
   }
   const raw = await readFile(path.resolve(graphPath), "utf8");
-  const graph = JSON.parse(raw) as AtlasGraph;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`Invalid graph JSON: ${message}\n`);
+    return 1;
+  }
+  if (!isAtlasGraph(parsed)) {
+    io.stderr.write("Invalid atlas graph: expected version 1 with services, edges, datastores, queues, and externals arrays\n");
+    return 1;
+  }
   const filesFlag = flagValue(args, "--files");
   const files = filesFlag ? filesFlag.split(",").map((item) => item.trim()).filter(Boolean) : [];
-  const report = analyzeBlastRadius(graph, service, files);
+  const report = analyzeBlastRadius(parsed, service, files);
+  if (files.length > 0 && !report.fileFilterMatched) {
+    io.stderr.write("Warning: --files matched no evidence on this service; returning an empty filtered edge set\n");
+  }
   if (args.includes("--json")) {
     io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else {
@@ -81,6 +124,11 @@ async function runBlastRadius(args: string[], io: CliIo): Promise<number> {
 }
 
 function flagValue(args: string[], flag: string): string | undefined {
+  for (const arg of args) {
+    if (arg.startsWith(`${flag}=`)) {
+      return arg.slice(flag.length + 1);
+    }
+  }
   const index = args.indexOf(flag);
   if (index < 0) {
     return undefined;
@@ -88,11 +136,26 @@ function flagValue(args: string[], flag: string): string | undefined {
   return args[index + 1];
 }
 
+function positionalArgs(args: string[]): string[] {
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg.startsWith("--")) {
+      if (!arg.includes("=") && args[i + 1] && !(args[i + 1] ?? "").startsWith("-")) {
+        i += 1;
+      }
+      continue;
+    }
+    positional.push(arg);
+  }
+  return positional;
+}
+
 function helpText(): string {
   return `RepoAtlas — firm-level multi-repo architecture vault
 
 Usage:
-  repo-atlas ingest <workspace> --out <vault>
+  repo-atlas ingest <workspace> --out <vault> [--force]
   repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
   repo-atlas --help
 `;

@@ -1,7 +1,8 @@
 import path from "node:path";
 import type { Evidence, RawCall } from "../domain/types.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
 import { hostFromUrl } from "../util/classify.js";
-import { findLineNumber, lineSnippet, readText, relativePosix, walkFiles } from "../util/fs.js";
+import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
 
 const SOURCE_EXTENSIONS = new Set([
   ".ts",
@@ -12,6 +13,7 @@ const SOURCE_EXTENSIONS = new Set([
   ".go",
   ".java",
   ".kt",
+  ".rs",
 ]);
 
 const HTTP_CALL_PATTERNS: Array<{ regex: RegExp; methodGroup?: number; urlGroup: number }> = [
@@ -23,6 +25,8 @@ const HTTP_CALL_PATTERNS: Array<{ regex: RegExp; methodGroup?: number; urlGroup:
   { regex: /\bhttpx\.(get|post|put|patch|delete)\s*\(\s*\n\s*[fF]?[`'"]([^`'"]+)[`'"]/g, methodGroup: 1, urlGroup: 2 },
   { regex: /\brequests\.(get|post|put|patch|delete)\s*\(\s*[fF]?[`'"]([^`'"]+)[`'"]/g, methodGroup: 1, urlGroup: 2 },
   { regex: /\b(?:client|httpClient|api)\.(get|post|put|patch|delete)\s*\(\s*[`'"]([^`'"]+)[`'"]/g, methodGroup: 1, urlGroup: 2 },
+  { regex: /\bhttp\.Get\s*\(\s*[`'"]([^`'"]+)[`'"]/g, urlGroup: 1 },
+  { regex: /\bhttp\.NewRequest\s*\(\s*[`'"]([A-Za-z]+)[`'"]\s*,\s*[`'"]([^`'"]+)[`'"]/g, methodGroup: 1, urlGroup: 2 },
 ];
 
 const QUEUE_PUBLISH_PATTERNS: RegExp[] = [
@@ -46,31 +50,48 @@ const DB_PATTERNS: Array<{ regex: RegExp; hint: string }> = [
   { regex: /\bREDIS_URL\b/g, hint: "REDIS_URL" },
   { regex: /\bnew\s+Pool\s*\(/g, hint: "postgres" },
   { regex: /\bcreatePool\s*\(/g, hint: "postgres" },
+  { regex: /\bprisma\b|\bPrismaClient\b/g, hint: "prisma" },
 ];
+
+export interface SourceExtractResult {
+  calls: RawCall[];
+  warnings: IngestWarning[];
+}
 
 export async function extractSourceCalls(
   workspace: string,
   serviceId: string,
   repoAbsPath: string,
   env: Record<string, string>,
-): Promise<RawCall[]> {
+): Promise<SourceExtractResult> {
   const files = await walkFiles(repoAbsPath);
   const calls: RawCall[] = [];
+  const warnings: IngestWarning[] = [];
 
   for (const file of files) {
     const ext = path.extname(file).toLowerCase();
     if (!SOURCE_EXTENSIONS.has(ext)) {
       continue;
     }
-    const text = await readText(file);
     const rel = relativePosix(workspace, file);
-    calls.push(...extractHttpCalls(serviceId, rel, text, env));
-    calls.push(...extractQueueCalls(serviceId, rel, text));
-    calls.push(...extractDbCalls(serviceId, rel, text, env));
-    calls.push(...extractEnvUrlCalls(serviceId, rel, text, env));
+    try {
+      const text = await readTextIfSource(file);
+      if (text === undefined) {
+        warnings.push(warning("binary-skip", "Skipped binary source file", rel));
+        continue;
+      }
+      const lines = new LineIndex(text);
+      calls.push(...extractHttpCalls(serviceId, rel, text, env, lines));
+      calls.push(...extractQueueCalls(serviceId, rel, text, lines));
+      calls.push(...extractDbCalls(serviceId, rel, text, env, lines));
+      calls.push(...extractEnvUrlCalls(serviceId, rel, text, env, lines));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("source-read", `Could not read source file: ${message}`, rel));
+    }
   }
 
-  return dedupeCalls(calls);
+  return { calls: dedupeCalls(calls), warnings };
 }
 
 function extractHttpCalls(
@@ -78,6 +99,7 @@ function extractHttpCalls(
   file: string,
   text: string,
   env: Record<string, string>,
+  lines: LineIndex,
 ): RawCall[] {
   const calls: RawCall[] = [];
   for (const pattern of HTTP_CALL_PATTERNS) {
@@ -92,20 +114,25 @@ function extractHttpCalls(
       if (!resolved) {
         continue;
       }
-      const line = findLineNumber(text, match.index);
+      const line = lines.lineAt(match.index);
       const call: RawCall = {
         fromServiceId: serviceId,
         protocol: "http",
         targetHint: resolved.host,
-        evidence: makeEvidence(file, line, lineSnippet(text, line), "source-http"),
+        evidence: makeEvidence(file, line, lines.snippet(line), "source-http"),
       };
       if (pattern.methodGroup !== undefined) {
         const method = match[pattern.methodGroup];
         if (method) {
           call.method = method.toUpperCase();
         }
-      } else if (/\bmethod\s*:\s*["']POST["']/i.test(text.slice(match.index, match.index + 180))) {
-        call.method = "POST";
+      } else if (pattern.regex.source.includes("http\\.Get")) {
+        call.method = "GET";
+      } else {
+        const method = detectFetchMethod(text.slice(match.index, match.index + 240));
+        if (method) {
+          call.method = method;
+        }
       }
       if (resolved.path) {
         call.path = resolved.path;
@@ -117,11 +144,17 @@ function extractHttpCalls(
   return calls;
 }
 
+function detectFetchMethod(window: string): string | undefined {
+  const match = window.match(/\bmethod\s*:\s*["']([A-Za-z]+)["']/);
+  return match?.[1]?.toUpperCase();
+}
+
 function extractEnvUrlCalls(
   serviceId: string,
   file: string,
   text: string,
   env: Record<string, string>,
+  lines: LineIndex,
 ): RawCall[] {
   const calls: RawCall[] = [];
   const patterns = [
@@ -145,22 +178,22 @@ function extractEnvUrlCalls(
       if (!host) {
         continue;
       }
-      const line = findLineNumber(text, match.index);
+      const line = lines.lineAt(match.index);
       calls.push({
         fromServiceId: serviceId,
         protocol: protocolForEnv(envName, value),
         targetHint: host,
-        evidence: makeEvidence(file, line, lineSnippet(text, line), "source-env"),
+        evidence: makeEvidence(file, line, lines.snippet(line), "source-env"),
       });
     }
   }
   return calls;
 }
 
-function extractQueueCalls(serviceId: string, file: string, text: string): RawCall[] {
+function extractQueueCalls(serviceId: string, file: string, text: string, lines: LineIndex): RawCall[] {
   const calls: RawCall[] = [];
-  collectTopicMatches(calls, serviceId, file, text, QUEUE_PUBLISH_PATTERNS, "publish");
-  collectTopicMatches(calls, serviceId, file, text, QUEUE_SUBSCRIBE_PATTERNS, "subscribe");
+  collectTopicMatches(calls, serviceId, file, text, lines, QUEUE_PUBLISH_PATTERNS, "publish");
+  collectTopicMatches(calls, serviceId, file, text, lines, QUEUE_SUBSCRIBE_PATTERNS, "subscribe");
   return calls;
 }
 
@@ -169,6 +202,7 @@ function collectTopicMatches(
   serviceId: string,
   file: string,
   text: string,
+  lines: LineIndex,
   patterns: RegExp[],
   action: "publish" | "subscribe",
 ): void {
@@ -180,7 +214,7 @@ function collectTopicMatches(
       if (!topic || topic.length < 2) {
         continue;
       }
-      const line = findLineNumber(text, match.index);
+      const line = lines.lineAt(match.index);
       calls.push({
         fromServiceId: serviceId,
         protocol: "queue",
@@ -189,7 +223,7 @@ function collectTopicMatches(
         evidence: makeEvidence(
           file,
           line,
-          lineSnippet(text, line),
+          lines.snippet(line),
           action === "publish" ? "source-queue-publish" : "source-queue-subscribe",
         ),
       });
@@ -202,6 +236,7 @@ function extractDbCalls(
   file: string,
   text: string,
   env: Record<string, string>,
+  lines: LineIndex,
 ): RawCall[] {
   const calls: RawCall[] = [];
   for (const pattern of DB_PATTERNS) {
@@ -210,16 +245,18 @@ function extractDbCalls(
     while ((match = pattern.regex.exec(text)) !== null) {
       let hint = pattern.hint;
       if (hint === "DATABASE_URL" && env.DATABASE_URL) {
-        hint = hostFromUrl(env.DATABASE_URL) ?? "postgres";
+        hint = hostFromUrl(env.DATABASE_URL) ?? "DATABASE_URL";
       } else if (hint === "REDIS_URL" && env.REDIS_URL) {
         hint = hostFromUrl(env.REDIS_URL) ?? "redis";
+      } else if (hint === "prisma") {
+        hint = "prisma";
       }
-      const line = findLineNumber(text, match.index);
+      const line = lines.lineAt(match.index);
       calls.push({
         fromServiceId: serviceId,
         protocol: "db",
         targetHint: hint,
-        evidence: makeEvidence(file, line, lineSnippet(text, line), "source-db"),
+        evidence: makeEvidence(file, line, lines.snippet(line), "source-db"),
       });
     }
   }
@@ -240,16 +277,12 @@ function resolveTarget(
 
   const host = hostFromUrl(candidate);
   if (!host) {
-    if (candidate.startsWith("/")) {
-      return undefined;
-    }
     return undefined;
   }
 
   let pathName: string | undefined;
   try {
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
-      pathName = new URL(candidate.replace(/\{[^}]+\}/g, "param")).pathname.replace(/\/param\b/g, "/{id}");
       const originalPath = candidate.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, "");
       if (originalPath.startsWith("/")) {
         pathName = originalPath.split("?")[0];

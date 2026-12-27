@@ -1,58 +1,245 @@
 import path from "node:path";
-import type { DiscoveredRepo, Language, WorkspaceConfig } from "../domain/types.js";
+import type { DiscoveredRepo, Language, PackageManager, WorkspaceConfig } from "../domain/types.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
 import { languageFromManifest, refineJsLanguage } from "../util/classify.js";
-import { listDir, pathExists, readText } from "../util/fs.js";
+import { listDirEntries, pathExists, readText } from "../util/fs.js";
+import { asRecord, asStringArray, tryParseJson, tryParseYamlDocument } from "./yaml.js";
 
-const MANIFESTS = ["package.json", "pyproject.toml", "go.mod", "requirements.txt", "Dockerfile"] as const;
+const MANIFESTS = [
+  "package.json",
+  "pyproject.toml",
+  "go.mod",
+  "requirements.txt",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "Cargo.toml",
+  "Dockerfile",
+] as const;
 
-export async function readWorkspaceConfig(workspace: string): Promise<WorkspaceConfig> {
+const INFRA_DIRS = new Set(["k8s", "kubernetes", "manifests", "deploy", "infra"]);
+const MONOREPO_PARENTS = ["apps", "packages", "services"];
+
+export interface DiscoverResult {
+  repos: DiscoveredRepo[];
+  warnings: IngestWarning[];
+}
+
+export async function readWorkspaceConfig(
+  workspace: string,
+  warnings: IngestWarning[],
+): Promise<WorkspaceConfig> {
   const configPath = path.join(workspace, "atlas.config.json");
   if (!(await pathExists(configPath))) {
     return {};
   }
   const raw = await readText(configPath);
-  const parsed: unknown = JSON.parse(raw);
-  if (typeof parsed !== "object" || parsed === null) {
+  const parsed = tryParseJson(raw);
+  if (parsed.error) {
+    warnings.push(warning("config-parse", `Could not parse atlas.config.json: ${parsed.error}`, "atlas.config.json"));
     return {};
   }
-  const firm = "firm" in parsed && typeof parsed.firm === "string" ? parsed.firm : undefined;
+  const rec = asRecord(parsed.value);
+  if (!rec) {
+    warnings.push(warning("config-parse", "atlas.config.json must be a JSON object", "atlas.config.json"));
+    return {};
+  }
+  const firm = typeof rec.firm === "string" ? rec.firm : undefined;
   return firm ? { firm } : {};
 }
 
-export async function discoverRepos(workspace: string): Promise<DiscoveredRepo[]> {
-  const entries = await listDir(workspace);
+export async function discoverRepos(workspace: string): Promise<DiscoverResult> {
+  const warnings: IngestWarning[] = [];
   const repos: DiscoveredRepo[] = [];
+  const seen = new Set<string>();
 
-  for (const entry of entries.sort()) {
-    if (entry.startsWith(".")) {
-      continue;
+  const rootManifest = await findManifest(workspace);
+  const monorepo = await detectMonorepo(workspace);
+  if (monorepo) {
+    for (const rel of monorepo.packageDirs) {
+      await addRepo(workspace, rel, repos, seen, warnings);
     }
-    const absPath = path.join(workspace, entry);
-    const manifest = await findManifest(absPath);
-    if (!manifest) {
-      continue;
-    }
-    const language = await detectLanguage(absPath, manifest);
-    const name = await readRepoName(absPath, manifest, entry);
-    repos.push({
-      id: entry,
-      name,
-      absPath,
-      relPath: entry,
-      language,
-    });
   }
 
-  return repos;
+  const entries = await listDirEntries(workspace);
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith(".") || !entry.isDirectory) {
+      continue;
+    }
+    if (INFRA_DIRS.has(entry.name)) {
+      continue;
+    }
+    if (monorepo && MONOREPO_PARENTS.includes(entry.name)) {
+      continue;
+    }
+    const absPath = path.join(workspace, entry.name);
+    const manifest = await findManifest(absPath);
+    if (manifest) {
+      await addRepo(workspace, entry.name, repos, seen, warnings);
+      continue;
+    }
+    const nested = await findNestedRepo(absPath);
+    if (nested) {
+      await addRepo(workspace, path.posix.join(entry.name, nested), repos, seen, warnings);
+      continue;
+    }
+    if (!seen.has(entry.name)) {
+      warnings.push(warning("skipped-folder", `Skipped folder with no recognized service manifest: ${entry.name}`));
+    }
+  }
+
+  if (!monorepo && rootManifest && repos.length === 0) {
+    await addRepo(workspace, ".", repos, seen, warnings);
+  }
+
+  return { repos, warnings };
 }
 
-async function findManifest(repoPath: string): Promise<(typeof MANIFESTS)[number] | undefined> {
+async function addRepo(
+  workspace: string,
+  relPath: string,
+  repos: DiscoveredRepo[],
+  seen: Set<string>,
+  warnings: IngestWarning[],
+): Promise<void> {
+  const normalized = relPath === "." ? "." : relPath.split(path.sep).join("/");
+  if (seen.has(normalized)) {
+    return;
+  }
+  const absPath = path.resolve(workspace, normalized);
+  const manifest = await findManifestShallow(absPath);
+  if (!manifest) {
+    return;
+  }
+  const language = await detectLanguage(absPath, manifest.file);
+  const name = await readRepoName(absPath, manifest.file, path.basename(absPath === workspace ? workspace : absPath));
+  const packageMeta = await readPackageMeta(absPath);
+  const id = normalized === "." ? path.basename(workspace) : normalized;
+  const repo: DiscoveredRepo = {
+    id,
+    name,
+    absPath,
+    relPath: normalized === "." ? "." : normalized,
+    language,
+  };
+  if (packageMeta.packageManager) {
+    repo.packageManager = packageMeta.packageManager;
+  }
+  if (packageMeta.scripts) {
+    repo.scripts = packageMeta.scripts;
+  }
+  repos.push(repo);
+  seen.add(normalized);
+  if (manifest.nested) {
+    warnings.push(
+      warning("nested-manifest", `Discovered nested manifest ${manifest.file} under ${normalized}`, normalized),
+    );
+  }
+}
+
+async function detectMonorepo(
+  workspace: string,
+): Promise<{ packageDirs: string[] } | undefined> {
+  const globs: string[] = [];
+  const pnpmPath = path.join(workspace, "pnpm-workspace.yaml");
+  if (await pathExists(pnpmPath)) {
+    const parsed = tryParseYamlDocument(await readText(pnpmPath));
+    const rec = asRecord(parsed.value);
+    globs.push(...(rec ? asStringArray(rec.packages) : []));
+  }
+  const packageJsonPath = path.join(workspace, "package.json");
+  if (await pathExists(packageJsonPath)) {
+    const parsed = tryParseJson(await readText(packageJsonPath));
+    const rec = asRecord(parsed.value);
+    if (rec && "workspaces" in rec) {
+      if (Array.isArray(rec.workspaces)) {
+        globs.push(...asStringArray(rec.workspaces));
+      } else {
+        const workspaces = asRecord(rec.workspaces);
+        if (workspaces) {
+          globs.push(...asStringArray(workspaces.packages));
+        }
+      }
+    }
+  }
+  const turbo = await pathExists(path.join(workspace, "turbo.json"));
+  if (globs.length === 0 && turbo) {
+    globs.push("apps/*", "packages/*", "services/*");
+  }
+  if (globs.length === 0) {
+    return undefined;
+  }
+  const packageDirs: string[] = [];
+  for (const glob of globs) {
+    packageDirs.push(...(await expandWorkspaceGlob(workspace, glob)));
+  }
+  return { packageDirs: [...new Set(packageDirs)].sort() };
+}
+
+async function expandWorkspaceGlob(workspace: string, glob: string): Promise<string[]> {
+  const cleaned = glob.replace(/^\.\//, "");
+  if (cleaned.endsWith("/*")) {
+    const parent = cleaned.slice(0, -2);
+    const absParent = path.join(workspace, parent);
+    if (!(await pathExists(absParent))) {
+      return [];
+    }
+    const entries = await listDirEntries(absParent);
+    const dirs: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory || entry.name.startsWith(".")) {
+        continue;
+      }
+      const rel = path.posix.join(parent, entry.name);
+      if (await findManifest(path.join(workspace, rel))) {
+        dirs.push(rel);
+      }
+    }
+    return dirs;
+  }
+  if (await findManifest(path.join(workspace, cleaned))) {
+    return [cleaned];
+  }
+  return [];
+}
+
+async function findNestedRepo(dir: string): Promise<string | undefined> {
+  const entries = await listDirEntries(dir);
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory || entry.name.startsWith(".")) {
+      continue;
+    }
+    if (await findManifest(path.join(dir, entry.name))) {
+      return entry.name;
+    }
+  }
+  return undefined;
+}
+
+async function findManifest(
+  repoPath: string,
+): Promise<(typeof MANIFESTS)[number] | undefined> {
   for (const manifest of MANIFESTS) {
     if (await pathExists(path.join(repoPath, manifest))) {
       return manifest;
     }
   }
   return undefined;
+}
+
+async function findManifestShallow(
+  repoPath: string,
+): Promise<{ file: (typeof MANIFESTS)[number]; nested: boolean } | undefined> {
+  const direct = await findManifest(repoPath);
+  if (direct) {
+    return { file: direct, nested: false };
+  }
+  const nested = await findNestedRepo(repoPath);
+  if (!nested) {
+    return undefined;
+  }
+  const file = await findManifest(path.join(repoPath, nested));
+  return file ? { file, nested: true } : undefined;
 }
 
 async function detectLanguage(
@@ -72,6 +259,43 @@ async function detectLanguage(
   return refineJsLanguage(hasTs, text);
 }
 
+async function readPackageMeta(
+  repoPath: string,
+): Promise<{ packageManager?: PackageManager; scripts?: Record<string, string> }> {
+  const result: { packageManager?: PackageManager; scripts?: Record<string, string> } = {};
+  if (await pathExists(path.join(repoPath, "pnpm-lock.yaml"))) {
+    result.packageManager = "pnpm";
+  } else if (await pathExists(path.join(repoPath, "yarn.lock"))) {
+    result.packageManager = "yarn";
+  } else if (
+    (await pathExists(path.join(repoPath, "bun.lockb"))) ||
+    (await pathExists(path.join(repoPath, "bun.lock")))
+  ) {
+    result.packageManager = "bun";
+  } else if (await pathExists(path.join(repoPath, "package-lock.json"))) {
+    result.packageManager = "npm";
+  } else if (await pathExists(path.join(repoPath, "package.json"))) {
+    result.packageManager = "npm";
+  }
+
+  const packageJsonPath = path.join(repoPath, "package.json");
+  if (await pathExists(packageJsonPath)) {
+    const parsed = tryParseJson(await readText(packageJsonPath));
+    const rec = asRecord(parsed.value);
+    const scripts = rec ? asRecord(rec.scripts) : undefined;
+    if (scripts) {
+      const mapped: Record<string, string> = {};
+      for (const [key, value] of Object.entries(scripts)) {
+        if (typeof value === "string") {
+          mapped[key] = value;
+        }
+      }
+      result.scripts = mapped;
+    }
+  }
+  return result;
+}
+
 async function readRepoName(
   repoPath: string,
   manifest: (typeof MANIFESTS)[number],
@@ -84,20 +308,13 @@ async function readRepoName(
   const text = await readText(manifestPath);
   switch (manifest) {
     case "package.json": {
-      try {
-        const parsed: unknown = JSON.parse(text);
-        if (typeof parsed === "object" && parsed !== null && "name" in parsed) {
-          const name = parsed.name;
-          if (typeof name === "string" && name.length > 0) {
-            return name;
-          }
-        }
-      } catch {
-        return fallback;
-      }
-      return fallback;
+      const parsed = tryParseJson(text);
+      const rec = asRecord(parsed.value);
+      const name = rec && typeof rec.name === "string" ? rec.name : undefined;
+      return name && name.length > 0 ? name : fallback;
     }
-    case "pyproject.toml": {
+    case "pyproject.toml":
+    case "Cargo.toml": {
       const match = text.match(/^\s*name\s*=\s*["']([^"']+)["']/m);
       return match?.[1] ?? fallback;
     }
@@ -110,6 +327,12 @@ async function readRepoName(
       const parts = modulePath.split("/");
       return parts[parts.length - 1] ?? fallback;
     }
+    case "pom.xml": {
+      const match = text.match(/<artifactId>([^<]+)<\/artifactId>/);
+      return match?.[1] ?? fallback;
+    }
+    case "build.gradle":
+    case "build.gradle.kts":
     case "requirements.txt":
     case "Dockerfile":
       return fallback;

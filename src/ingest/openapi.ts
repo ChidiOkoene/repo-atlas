@@ -1,10 +1,16 @@
 import path from "node:path";
 import type { Endpoint, Evidence } from "../domain/types.js";
 import { endpointId } from "../domain/ids.js";
-import { lineSnippet, relativePosix, walkFiles, readText } from "../util/fs.js";
-import { asRecord, asString, parseYamlDocument } from "./yaml.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
+import { LineIndex, relativePosix, walkFiles, readText } from "../util/fs.js";
+import { asRecord, asString, tryParseJson, tryParseYamlDocument } from "./yaml.js";
 
 const HTTP_METHODS = ["get", "post", "put", "patch", "delete", "head", "options"] as const;
+
+export interface OpenApiParseResult {
+  endpoints: Endpoint[];
+  warnings: IngestWarning[];
+}
 
 export async function findOpenApiFiles(repoAbsPath: string): Promise<string[]> {
   const files = await walkFiles(repoAbsPath);
@@ -25,16 +31,23 @@ export async function parseOpenApiFile(
   workspace: string,
   serviceId: string,
   filePath: string,
-): Promise<Endpoint[]> {
+): Promise<OpenApiParseResult> {
   const text = await readText(filePath);
   const rel = relativePosix(workspace, filePath);
-  const parsed = filePath.endsWith(".json") ? (JSON.parse(text) as unknown) : parseYamlDocument(text);
-  const doc = asRecord(parsed);
+  const parsed = filePath.endsWith(".json") ? tryParseJson(text) : tryParseYamlDocument(text);
+  if (parsed.error) {
+    return {
+      endpoints: [],
+      warnings: [warning("openapi-parse", `Malformed OpenAPI document: ${parsed.error}`, rel)],
+    };
+  }
+  const doc = asRecord(parsed.value);
   const paths = doc ? asRecord(doc.paths) : undefined;
   if (!paths) {
-    return [];
+    return { endpoints: [], warnings: [] };
   }
 
+  const lines = new LineIndex(text);
   const endpoints: Endpoint[] = [];
   for (const [route, rawOps] of Object.entries(paths)) {
     const ops = asRecord(rawOps);
@@ -52,7 +65,7 @@ export async function parseOpenApiFile(
       const evidence: Evidence = {
         file: rel,
         line,
-        snippet: lineSnippet(text, line) || `${method.toUpperCase()} ${route}`,
+        snippet: lines.snippet(line) || `${method.toUpperCase()} ${route}`,
         extractor: "openapi",
       };
       const endpoint: Endpoint = {
@@ -72,7 +85,7 @@ export async function parseOpenApiFile(
       endpoints.push(endpoint);
     }
   }
-  return endpoints;
+  return { endpoints, warnings: [] };
 }
 
 function findPathLine(text: string, route: string, method: string): number {
@@ -87,7 +100,7 @@ function findPathLine(text: string, route: string, method: string): number {
         if (new RegExp(`^\\s*${method}\\s*:`).test(nested)) {
           return j + 1;
         }
-        if (/^\s*\/\S+\s*:/.test(nested) || /^\s{0,2}\S/.test(nested) && nested.includes("/") && nested.includes(":")) {
+        if (/^\s*\/\S+\s*:/.test(nested) || (/^\s{0,2}\S/.test(nested) && nested.includes("/") && nested.includes(":"))) {
           break;
         }
       }

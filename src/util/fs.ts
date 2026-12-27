@@ -27,12 +27,40 @@ export async function pathExists(target: string): Promise<boolean> {
   }
 }
 
+export function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+export function isBinaryBuffer(buffer: Buffer): boolean {
+  const limit = Math.min(buffer.length, 8192);
+  for (let i = 0; i < limit; i += 1) {
+    if (buffer[i] === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function readText(filePath: string): Promise<string> {
-  return readFile(filePath, "utf8");
+  const buffer = await readFile(filePath);
+  return stripBom(buffer.toString("utf8"));
+}
+
+export async function readTextIfSource(filePath: string): Promise<string | undefined> {
+  const buffer = await readFile(filePath);
+  if (isBinaryBuffer(buffer)) {
+    return undefined;
+  }
+  return stripBom(buffer.toString("utf8"));
 }
 
 export async function listDir(dir: string): Promise<string[]> {
   return readdir(dir);
+}
+
+export async function listDirEntries(dir: string): Promise<Array<{ name: string; isDirectory: boolean }>> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  return entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }));
 }
 
 export async function walkFiles(root: string): Promise<string[]> {
@@ -68,12 +96,65 @@ export function relativePosix(from: string, to: string): string {
   return toPosix(path.relative(from, to));
 }
 
+export class LineIndex {
+  private readonly starts: number[];
+  private readonly lines: string[];
+
+  constructor(private readonly source: string) {
+    this.starts = [0];
+    this.lines = source.split(/\r?\n/);
+    for (let i = 0; i < source.length; i += 1) {
+      if (source.charCodeAt(i) === 10) {
+        this.starts.push(i + 1);
+      }
+    }
+  }
+
+  lineAt(index: number): number {
+    const clamped = Math.max(0, Math.min(index, this.source.length));
+    let low = 0;
+    let high = this.starts.length - 1;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const start = this.starts[mid] ?? 0;
+      const next = this.starts[mid + 1] ?? this.source.length + 1;
+      if (clamped < start) {
+        high = mid - 1;
+      } else if (clamped >= next) {
+        low = mid + 1;
+      } else {
+        return mid + 1;
+      }
+    }
+    return this.starts.length;
+  }
+
+  snippet(line: number): string {
+    const text = this.lines[line - 1] ?? "";
+    return text.trim().slice(0, 240);
+  }
+}
+
 export function lineSnippet(source: string, line: number): string {
-  const lines = source.split(/\r?\n/);
-  const text = lines[line - 1] ?? "";
-  return text.trim().slice(0, 240);
+  return new LineIndex(source).snippet(line);
 }
 
 export function findLineNumber(source: string, index: number): number {
-  return source.slice(0, index).split(/\r?\n/).length;
+  return new LineIndex(source).lineAt(index);
+}
+
+export function isInside(parent: string, child: string): boolean {
+  const resolvedParent = path.resolve(parent);
+  const resolvedChild = path.resolve(child);
+  const rel = path.relative(resolvedParent, resolvedChild);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export function isStrictlyInside(parent: string, child: string): boolean {
+  const resolvedParent = path.resolve(parent);
+  const resolvedChild = path.resolve(child);
+  if (resolvedParent === resolvedChild) {
+    return false;
+  }
+  return isInside(resolvedParent, resolvedChild);
 }

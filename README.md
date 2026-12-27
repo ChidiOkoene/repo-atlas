@@ -13,9 +13,10 @@ This repository currently implements **Milestone 1**: a working local CLI that s
 
 Implemented now:
 
-- Multi-repo workspace discovery from package manifests (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, Dockerfiles)
-- Deterministic static ingestion of `docker-compose.yml`, Kubernetes YAML, OpenAPI specs, and source-level HTTP / queue / datastore references
+- Multi-repo workspace discovery from package manifests (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles), including shallow nested manifests and npm/pnpm/yarn/turbo workspace packages
+- Deterministic static ingestion of workspace and repo-local Compose files, Kubernetes YAML, OpenAPI specs, and source-level HTTP / queue / datastore references
 - File path + line evidence on extracted edges
+- Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
 - CLI: `repo-atlas ingest` and `repo-atlas blast-radius`
@@ -46,6 +47,7 @@ Ingest the sample firm and write a vault:
 
 ```bash
 node dist/cli.js ingest examples/harbor-market --out ./vault
+# refuse writing onto the workspace unless --force is passed
 ```
 
 Query blast radius from the generated graph:

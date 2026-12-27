@@ -1,8 +1,9 @@
 import path from "node:path";
 import type { Evidence, InfraNodeHint } from "../domain/types.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
 import { classifyImage, hostFromUrl } from "../util/classify.js";
-import { lineSnippet, pathExists, readText, relativePosix } from "../util/fs.js";
-import { asNumber, asRecord, asString, asStringArray, envMap, parseYamlDocument } from "./yaml.js";
+import { LineIndex, pathExists, readText, relativePosix } from "../util/fs.js";
+import { asNumber, asRecord, asString, asStringArray, envMap, tryParseYamlDocument } from "./yaml.js";
 
 export interface ComposeParseResult {
   hints: InfraNodeHint[];
@@ -10,6 +11,7 @@ export interface ComposeParseResult {
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
   evidence: Evidence[];
+  warnings: IngestWarning[];
 }
 
 const COMPOSE_NAMES = [
@@ -19,12 +21,16 @@ const COMPOSE_NAMES = [
   "compose.yaml",
 ];
 
-export async function findComposeFiles(workspace: string): Promise<string[]> {
+export async function findComposeFiles(roots: string[]): Promise<string[]> {
   const found: string[] = [];
-  for (const name of COMPOSE_NAMES) {
-    const abs = path.join(workspace, name);
-    if (await pathExists(abs)) {
-      found.push(abs);
+  const seen = new Set<string>();
+  for (const root of roots) {
+    for (const name of COMPOSE_NAMES) {
+      const abs = path.join(root, name);
+      if ((await pathExists(abs)) && !seen.has(abs)) {
+        seen.add(abs);
+        found.push(abs);
+      }
     }
   }
   return found;
@@ -36,27 +42,39 @@ export async function parseComposeFile(
 ): Promise<ComposeParseResult> {
   const text = await readText(filePath);
   const rel = relativePosix(workspace, filePath);
-  const doc = asRecord(parseYamlDocument(text));
-  const services = doc ? asRecord(doc.services) : undefined;
   const result: ComposeParseResult = {
     hints: [],
     envByService: {},
     dependsOn: [],
     portsByService: {},
     evidence: [],
+    warnings: [],
   };
-  if (!services) {
+
+  const parsed = tryParseYamlDocument(text);
+  if (parsed.error) {
+    result.warnings.push(warning("compose-parse", `Malformed Compose file: ${parsed.error}`, rel));
     return result;
   }
+
+  const doc = asRecord(parsed.value);
+  const services = doc ? asRecord(doc.services) : undefined;
+  if (!services) {
+    result.warnings.push(warning("compose-parse", "Compose file has no services mapping", rel));
+    return result;
+  }
+
+  const lines = new LineIndex(text);
 
   for (const [serviceName, raw] of Object.entries(services)) {
     const spec = asRecord(raw) ?? {};
     const image = asString(spec.image) ?? "";
-    const line = findKeyLine(text, serviceName);
+    const block = serviceBlock(text, serviceName);
+    const line = block?.startLine ?? findKeyLine(text, serviceName);
     const evidence: Evidence = {
       file: rel,
       line,
-      snippet: lineSnippet(text, line) || serviceName,
+      snippet: lines.snippet(line) || serviceName,
       extractor: "compose",
     };
     result.evidence.push(evidence);
@@ -91,14 +109,14 @@ export async function parseComposeFile(
     result.portsByService[serviceName] = parsePorts(spec.ports);
 
     for (const dep of parseDependsOn(spec.depends_on)) {
-      const depLine = findDependsLine(text, serviceName, dep) ?? line;
+      const depLine = findInBlock(text, block, dep) ?? line;
       result.dependsOn.push({
         from: serviceName,
         to: dep,
         evidence: {
           file: rel,
           line: depLine,
-          snippet: lineSnippet(text, depLine) || `${serviceName} depends_on ${dep}`,
+          snippet: lines.snippet(depLine) || `${serviceName} depends_on ${dep}`,
           extractor: "compose",
         },
       });
@@ -107,14 +125,14 @@ export async function parseComposeFile(
     for (const value of Object.values(result.envByService[serviceName] ?? {})) {
       const host = hostFromUrl(value);
       if (host && host !== serviceName) {
-        const envLine = findValueLine(text, value) ?? line;
+        const envLine = findInBlock(text, block, value) ?? line;
         result.dependsOn.push({
           from: serviceName,
           to: host.split(".")[0] ?? host,
           evidence: {
             file: rel,
             line: envLine,
-            snippet: lineSnippet(text, envLine) || value,
+            snippet: lines.snippet(envLine) || value,
             extractor: "compose-env",
           },
         });
@@ -162,36 +180,60 @@ function parsePorts(value: unknown): number[] {
   return ports;
 }
 
-function findKeyLine(text: string, key: string): number {
-  const lines = text.split(/\r?\n/);
-  const pattern = new RegExp(`^\\s*${escapeRegExp(key)}\\s*:`);
-  const index = lines.findIndex((line) => pattern.test(line));
-  return index >= 0 ? index + 1 : 1;
+interface ServiceBlock {
+  startLine: number;
+  endLine: number;
 }
 
-function findDependsLine(text: string, serviceName: string, dep: string): number | undefined {
+function serviceBlock(text: string, serviceName: string): ServiceBlock | undefined {
   const lines = text.split(/\r?\n/);
-  let inService = false;
+  const startPattern = new RegExp(`^(\\s*)${escapeRegExp(serviceName)}\\s*:`);
+  let start = -1;
+  let indent = 0;
   for (let i = 0; i < lines.length; i += 1) {
+    const match = (lines[i] ?? "").match(startPattern);
+    if (match) {
+      start = i;
+      indent = match[1]?.length ?? 0;
+      break;
+    }
+  }
+  if (start < 0) {
+    return undefined;
+  }
+  let end = lines.length - 1;
+  for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
-    if (new RegExp(`^\\s{2}${escapeRegExp(serviceName)}\\s*:`).test(line)) {
-      inService = true;
+    if (line.trim() === "" || line.trim().startsWith("#")) {
       continue;
     }
-    if (inService && /^\s{2}[A-Za-z0-9._-]+\s*:/.test(line) && !line.trim().startsWith(serviceName)) {
-      inService = false;
+    const currentIndent = line.match(/^\s*/)?.[0].length ?? 0;
+    if (currentIndent <= indent) {
+      end = i - 1;
+      break;
     }
-    if (inService && line.includes(dep)) {
+  }
+  return { startLine: start + 1, endLine: end + 1 };
+}
+
+function findInBlock(text: string, block: ServiceBlock | undefined, needle: string): number | undefined {
+  if (!block) {
+    return undefined;
+  }
+  const lines = text.split(/\r?\n/);
+  for (let i = block.startLine - 1; i < block.endLine; i += 1) {
+    if ((lines[i] ?? "").includes(needle)) {
       return i + 1;
     }
   }
   return undefined;
 }
 
-function findValueLine(text: string, value: string): number | undefined {
+function findKeyLine(text: string, key: string): number {
   const lines = text.split(/\r?\n/);
-  const index = lines.findIndex((line) => line.includes(value));
-  return index >= 0 ? index + 1 : undefined;
+  const pattern = new RegExp(`^\\s*${escapeRegExp(key)}\\s*:`);
+  const index = lines.findIndex((line) => pattern.test(line));
+  return index >= 0 ? index + 1 : 1;
 }
 
 function escapeRegExp(value: string): string {

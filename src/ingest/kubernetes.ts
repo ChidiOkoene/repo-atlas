@@ -1,20 +1,16 @@
 import path from "node:path";
 import type { Evidence, InfraNodeHint } from "../domain/types.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
 import { classifyImage, hostFromUrl } from "../util/classify.js";
-import { lineSnippet, readText, relativePosix, walkFiles } from "../util/fs.js";
-import {
-  asNumber,
-  asRecord,
-  asString,
-  envMap,
-  parseYamlDocuments,
-} from "./yaml.js";
+import { LineIndex, readText, relativePosix, walkFiles } from "../util/fs.js";
+import { asNumber, asRecord, asString, envMap, tryParseYamlDocuments } from "./yaml.js";
 
 export interface KubernetesParseResult {
   hints: InfraNodeHint[];
   envByService: Record<string, Record<string, string>>;
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
+  warnings: IngestWarning[];
 }
 
 export async function findKubernetesFiles(workspace: string): Promise<string[]> {
@@ -34,15 +30,17 @@ export async function parseKubernetesFile(
 ): Promise<KubernetesParseResult> {
   const text = await readText(filePath);
   const rel = relativePosix(workspace, filePath);
-  const docs = parseYamlDocuments(text);
+  const parsed = tryParseYamlDocuments(text);
   const result: KubernetesParseResult = {
     hints: [],
     envByService: {},
     dependsOn: [],
     portsByService: {},
+    warnings: parsed.errors.map((error) => warning("k8s-parse", `Malformed Kubernetes manifest: ${error}`, rel)),
   };
+  const lines = new LineIndex(text);
 
-  for (const doc of docs) {
+  for (const doc of parsed.values) {
     const rec = asRecord(doc);
     if (!rec) {
       continue;
@@ -57,12 +55,12 @@ export async function parseKubernetesFile(
     const evidence: Evidence = {
       file: rel,
       line,
-      snippet: lineSnippet(text, line) || `${kind} ${name}`,
+      snippet: lines.snippet(line) || `${kind} ${name}`,
       extractor: "kubernetes",
     };
 
     if (kind === "Deployment" || kind === "StatefulSet" || kind === "DaemonSet") {
-      ingestWorkload(result, rec, name, evidence, text);
+      ingestWorkload(result, rec, name, evidence, text, lines);
     } else if (kind === "Service") {
       ingestK8sService(result, rec, name, evidence);
     }
@@ -77,6 +75,7 @@ function ingestWorkload(
   name: string,
   evidence: Evidence,
   text: string,
+  lines: LineIndex,
 ): void {
   const spec = asRecord(rec.spec);
   const template = spec ? asRecord(spec.template) : undefined;
@@ -149,7 +148,7 @@ function ingestWorkload(
       evidence: {
         file: evidence.file,
         line: envLine,
-        snippet: lineSnippet(text, envLine) || value,
+        snippet: lines.snippet(envLine) || value,
         extractor: "kubernetes-env",
       },
     });

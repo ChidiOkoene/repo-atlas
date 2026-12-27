@@ -144,6 +144,8 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 
 Extractors are regex/YAML/JSON based. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers.
 
+Malformed Compose, Kubernetes, OpenAPI, or `atlas.config.json` files produce structured warnings and do not abort the rest of the ingest. UTF-8 BOMs are stripped. Binary source files are skipped.
+
 ## Graph builder
 
 `buildGraph()` in `src/graph/build.ts`:

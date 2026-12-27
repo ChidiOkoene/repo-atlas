@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { Endpoint, IngestInventory, InfraNodeHint, RawCall } from "../domain/types.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
 import { pathExists } from "../util/fs.js";
 import { findComposeFiles, parseComposeFile } from "./compose.js";
 import { discoverRepos, readWorkspaceConfig } from "./discover.js";
@@ -13,41 +14,70 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
     throw new Error(`Workspace not found: ${workspace}`);
   }
 
-  const config = await readWorkspaceConfig(workspace);
-  const repos = await discoverRepos(workspace);
+  const warnings: IngestWarning[] = [];
+  const config = await readWorkspaceConfig(workspace, warnings);
+  const discovered = await discoverRepos(workspace);
+  warnings.push(...discovered.warnings);
+  const repos = discovered.repos;
   const firm = config.firm ?? path.basename(workspace);
+
+  if (repos.length === 0) {
+    warnings.push(warning("no-services", "Workspace yielded 0 services"));
+  }
 
   const hints: InfraNodeHint[] = [];
   const envByService: Record<string, Record<string, string>> = {};
   const dependsOn: IngestInventory["dependsOn"] = [];
   const portsByService: Record<string, number[]> = {};
 
-  for (const composeFile of await findComposeFiles(workspace)) {
-    const parsed = await parseComposeFile(workspace, composeFile);
-    mergeHints(hints, parsed.hints);
-    mergeEnv(envByService, parsed.envByService);
-    dependsOn.push(...parsed.dependsOn);
-    mergePorts(portsByService, parsed.portsByService);
+  const composeRoots = [workspace, ...repos.map((repo) => repo.absPath)];
+  for (const composeFile of await findComposeFiles(composeRoots)) {
+    try {
+      const parsed = await parseComposeFile(workspace, composeFile);
+      warnings.push(...parsed.warnings);
+      mergeHints(hints, parsed.hints);
+      mergeEnv(envByService, parsed.envByService);
+      dependsOn.push(...parsed.dependsOn);
+      mergePorts(portsByService, parsed.portsByService);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("compose-parse", `Failed to parse Compose file: ${message}`, composeFile));
+    }
   }
 
   for (const k8sFile of await findKubernetesFiles(workspace)) {
-    const parsed = await parseKubernetesFile(workspace, k8sFile);
-    mergeHints(hints, parsed.hints);
-    mergeEnv(envByService, parsed.envByService);
-    dependsOn.push(...parsed.dependsOn);
-    mergePorts(portsByService, parsed.portsByService);
+    try {
+      const parsed = await parseKubernetesFile(workspace, k8sFile);
+      warnings.push(...parsed.warnings);
+      mergeHints(hints, parsed.hints);
+      mergeEnv(envByService, parsed.envByService);
+      dependsOn.push(...parsed.dependsOn);
+      mergePorts(portsByService, parsed.portsByService);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("k8s-parse", `Failed to parse Kubernetes file: ${message}`, k8sFile));
+    }
   }
 
   const endpoints: Endpoint[] = [];
   const calls: RawCall[] = [];
 
   for (const repo of repos) {
-    const openApiFiles = await findOpenApiFiles(repo.absPath);
-    for (const file of openApiFiles) {
-      endpoints.push(...(await parseOpenApiFile(workspace, repo.id, file)));
+    try {
+      const openApiFiles = await findOpenApiFiles(repo.absPath);
+      for (const file of openApiFiles) {
+        const parsed = await parseOpenApiFile(workspace, repo.id, file);
+        endpoints.push(...parsed.endpoints);
+        warnings.push(...parsed.warnings);
+      }
+      const env = envByService[repo.id] ?? envByService[path.basename(repo.relPath)] ?? envByService[repo.name] ?? {};
+      const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env);
+      calls.push(...extracted.calls);
+      warnings.push(...extracted.warnings);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("repo-ingest", `Failed to ingest repository: ${message}`, repo.relPath));
     }
-    const env = envByService[repo.id] ?? envByService[repo.name] ?? {};
-    calls.push(...(await extractSourceCalls(workspace, repo.id, repo.absPath, env)));
   }
 
   return {
@@ -60,6 +90,7 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
     envByService,
     dependsOn,
     portsByService,
+    warnings,
   };
 }
 

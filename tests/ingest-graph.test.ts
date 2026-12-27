@@ -32,13 +32,13 @@ describe("Harbor Market ingestion and graph", () => {
     expect(ordersToPayments?.evidence.some((item) => item.file.includes("orders/"))).toBe(true);
 
     const publish = graph.edges.find(
-      (edge) => edge.from === "service:orders" && edge.to === "queue:order-created" && edge.kind === "queue-publish",
+      (edge) => edge.from === "service:orders" && edge.to === "queue:order.created" && edge.kind === "queue-publish",
     );
     expect(publish?.evidence.some((item) => item.file.includes("orders/app/main.py"))).toBe(true);
 
     const subscribe = graph.edges.find(
       (edge) =>
-        edge.from === "queue:order-created" &&
+        edge.from === "queue:order.created" &&
         edge.to === "service:notifications" &&
         edge.kind === "queue-subscribe",
     );

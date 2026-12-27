@@ -1,6 +1,7 @@
 import type { AtlasGraph } from "../domain/types.js";
 import { mermaidId } from "../domain/ids.js";
 import { nodeName } from "../graph/build.js";
+import { escapeMermaidLabel } from "../util/escape.js";
 
 export function renderSystemContext(graph: AtlasGraph): string {
   const gateway = graph.services.find((service) => service.name === "gateway") ?? graph.services[0];
@@ -10,16 +11,16 @@ export function renderSystemContext(graph: AtlasGraph): string {
   }
 
   for (const service of graph.services) {
-    lines.push(`  ${mermaidId(service.id)}["${service.name}"]`);
+    lines.push(`  ${mermaidId(service.id)}["${escapeMermaidLabel(service.name)}"]`);
   }
   for (const datastore of graph.datastores) {
-    lines.push(`  ${mermaidId(datastore.id)}[("${datastore.name}")]`);
+    lines.push(`  ${mermaidId(datastore.id)}[("${escapeMermaidLabel(datastore.name)}")]`);
   }
   for (const queue of graph.queues) {
-    lines.push(`  ${mermaidId(queue.id)}{{"${queue.name}"}}`);
+    lines.push(`  ${mermaidId(queue.id)}{{"${escapeMermaidLabel(queue.name)}"}}`);
   }
   for (const external of graph.externals) {
-    lines.push(`  ${mermaidId(external.id)}["${external.name}"]`);
+    lines.push(`  ${mermaidId(external.id)}["${escapeMermaidLabel(external.name)}"]`);
   }
 
   const seen = new Set<string>();
@@ -32,28 +33,28 @@ export function renderSystemContext(graph: AtlasGraph): string {
       continue;
     }
     seen.add(key);
-    lines.push(`  ${mermaidId(edge.from)} -->|${edge.kind}| ${mermaidId(edge.to)}`);
+    lines.push(`  ${mermaidId(edge.from)} -->|${escapeMermaidLabel(edge.kind)}| ${mermaidId(edge.to)}`);
   }
 
   return lines.join("\n");
 }
 
 export function renderContainerDiagram(graph: AtlasGraph): string {
-  const lines = ["flowchart TB", `  subgraph firm["${escapeLabel(graph.firm)}"]`];
+  const lines = ["flowchart TB", `  subgraph firm["${escapeMermaidLabel(graph.firm)}"]`];
   for (const service of graph.services) {
     const ports = service.ports.length > 0 ? ` :${service.ports.join(",")}` : "";
-    lines.push(`    ${mermaidId(service.id)}["${service.name}${ports}"]`);
+    lines.push(`    ${mermaidId(service.id)}["${escapeMermaidLabel(`${service.name}${ports}`)}"]`);
   }
   for (const datastore of graph.datastores) {
-    lines.push(`    ${mermaidId(datastore.id)}[("${datastore.name} / ${datastore.datastoreKind}")]`);
+    lines.push(`    ${mermaidId(datastore.id)}[("${escapeMermaidLabel(`${datastore.name} / ${datastore.datastoreKind}`)}")]`);
   }
   for (const queue of graph.queues) {
-    lines.push(`    ${mermaidId(queue.id)}{{"${queue.name}"}}`);
+    lines.push(`    ${mermaidId(queue.id)}{{"${escapeMermaidLabel(queue.name)}"}}`);
   }
   lines.push("  end");
 
   for (const external of graph.externals) {
-    lines.push(`  ${mermaidId(external.id)}["${external.name}"]`);
+    lines.push(`  ${mermaidId(external.id)}["${escapeMermaidLabel(external.name)}"]`);
   }
 
   const seen = new Set<string>();
@@ -64,7 +65,7 @@ export function renderContainerDiagram(graph: AtlasGraph): string {
     }
     seen.add(key);
     const label = edge.contract ?? edge.kind;
-    lines.push(`  ${mermaidId(edge.from)} -->|"${escapeLabel(label)}"| ${mermaidId(edge.to)}`);
+    lines.push(`  ${mermaidId(edge.from)} -->|"${escapeMermaidLabel(label)}"| ${mermaidId(edge.to)}`);
   }
   return lines.join("\n");
 }
@@ -78,14 +79,10 @@ export function renderServiceNeighborhood(graph: AtlasGraph, serviceId: string):
   }
   const lines = ["flowchart LR"];
   for (const id of [...nodeIds].sort()) {
-    lines.push(`  ${mermaidId(id)}["${escapeLabel(nodeName(graph, id))}"]`);
+    lines.push(`  ${mermaidId(id)}["${escapeMermaidLabel(nodeName(graph, id))}"]`);
   }
   for (const edge of related) {
-    lines.push(`  ${mermaidId(edge.from)} -->|${edge.kind}| ${mermaidId(edge.to)}`);
+    lines.push(`  ${mermaidId(edge.from)} -->|${escapeMermaidLabel(edge.kind)}| ${mermaidId(edge.to)}`);
   }
   return lines.join("\n");
-}
-
-function escapeLabel(value: string): string {
-  return value.replace(/"/g, "'");
 }

@@ -20,7 +20,7 @@ export function analyzeBlastRadius(
             changedFiles.some((file) => evidence.file === file || evidence.file.endsWith(file) || file.endsWith(evidence.file)),
           ),
         );
-  const edges = fileFiltered.length > 0 ? fileFiltered : relevantEdges;
+  const edges = fileFiltered;
 
   const downstreamServices = unique(
     graph.edges
@@ -95,6 +95,7 @@ export function analyzeBlastRadius(
     consumedContracts,
     impactedFiles,
     edges,
+    fileFilterMatched: changedFiles.length === 0 || fileFiltered.length > 0,
   };
 }
 

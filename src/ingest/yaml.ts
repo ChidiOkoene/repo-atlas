@@ -1,13 +1,55 @@
 import { parseAllDocuments, parse as parseYaml } from "yaml";
+import { stripBom } from "../util/fs.js";
+
+export interface YamlParseOutcome {
+  value: unknown;
+  error?: string;
+}
 
 export function parseYamlDocument(text: string): unknown {
-  return parseYaml(text);
+  return parseYaml(stripBom(text), { uniqueKeys: true });
+}
+
+export function tryParseYamlDocument(text: string): YamlParseOutcome {
+  try {
+    return { value: parseYaml(stripBom(text), { uniqueKeys: true }) };
+  } catch (error) {
+    return { value: undefined, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 export function parseYamlDocuments(text: string): unknown[] {
-  return parseAllDocuments(text)
+  return parseAllDocuments(stripBom(text), { uniqueKeys: true })
     .map((doc) => doc.toJSON())
     .filter((value) => value !== null && value !== undefined);
+}
+
+export function tryParseYamlDocuments(text: string): { values: unknown[]; errors: string[] } {
+  const errors: string[] = [];
+  const values: unknown[] = [];
+  try {
+    for (const doc of parseAllDocuments(stripBom(text), { uniqueKeys: true })) {
+      if (doc.errors.length > 0) {
+        errors.push(...doc.errors.map((item) => item.message));
+        continue;
+      }
+      const json = doc.toJSON();
+      if (json !== null && json !== undefined) {
+        values.push(json);
+      }
+    }
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+  }
+  return { values, errors };
+}
+
+export function tryParseJson(text: string): YamlParseOutcome {
+  try {
+    return { value: JSON.parse(stripBom(text)) as unknown };
+  } catch (error) {
+    return { value: undefined, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {

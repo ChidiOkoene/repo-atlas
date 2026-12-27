@@ -1,3 +1,7 @@
+import type { IngestWarning } from "./warnings.js";
+
+export type { IngestWarning };
+
 export type NodeKind = "service" | "datastore" | "queue" | "external";
 
 export type DatastoreKind =
@@ -20,7 +24,9 @@ export type EdgeKind =
   | "db-access"
   | "depends-on";
 
-export type Language = "typescript" | "javascript" | "python" | "go" | "unknown";
+export type Language = "typescript" | "javascript" | "python" | "go" | "java" | "rust" | "unknown";
+
+export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
 export interface Evidence {
   file: string;
@@ -44,9 +50,12 @@ export interface ServiceNode {
   id: string;
   kind: "service";
   name: string;
+  folderName: string;
   repoPath: string;
   language: Language;
   description?: string;
+  packageManager?: PackageManager;
+  scripts?: Record<string, string>;
   ports: number[];
   endpoints: Endpoint[];
   evidence: Evidence[];
@@ -107,6 +116,7 @@ export interface AtlasGraph {
   queues: QueueNode[];
   externals: ExternalNode[];
   edges: Edge[];
+  warnings: IngestWarning[];
 }
 
 export interface BlastRadiusReport {
@@ -122,6 +132,7 @@ export interface BlastRadiusReport {
   consumedContracts: string[];
   impactedFiles: string[];
   edges: Edge[];
+  fileFilterMatched: boolean;
 }
 
 export interface WorkspaceConfig {
@@ -134,6 +145,8 @@ export interface DiscoveredRepo {
   absPath: string;
   relPath: string;
   language: Language;
+  packageManager?: PackageManager;
+  scripts?: Record<string, string>;
 }
 
 export interface InfraNodeHint {
@@ -165,4 +178,5 @@ export interface IngestInventory {
   envByService: Record<string, Record<string, string>>;
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
+  warnings: IngestWarning[];
 }

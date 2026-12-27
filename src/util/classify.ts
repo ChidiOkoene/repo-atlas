@@ -58,6 +58,12 @@ export function languageFromManifest(fileName: string): Language {
       return "python";
     case "go.mod":
       return "go";
+    case "pom.xml":
+    case "build.gradle":
+    case "build.gradle.kts":
+      return "java";
+    case "Cargo.toml":
+      return "rust";
     case "Dockerfile":
       return "unknown";
     default:
