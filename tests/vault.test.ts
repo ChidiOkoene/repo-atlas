@@ -12,8 +12,10 @@ describe("vault generation", () => {
     const ard = await readVaultFile(vaultDir, "ARD.md");
     expect(ard).toContain("# Architecture Reference Document — Harbor Market");
     expect(ard).toContain("```mermaid");
-    expect(ard).toContain("flowchart LR");
     expect(ard).toContain("flowchart TB");
+    expect(ard).toContain("Ingestion");
+    expect(ard).toContain("Processing");
+    expect(ard).toContain("Serving");
     expect(ard).toContain("## Service boundaries");
     expect(ard).toContain("| gateway |");
     expect(ard).toContain("## Shared contract matrix");

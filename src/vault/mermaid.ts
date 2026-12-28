@@ -15,7 +15,7 @@ export interface MermaidDiagram {
 
 export function renderSystemContext(graph: AtlasGraph): MermaidDiagram {
   const gateway = graph.services.find((service) => service.name === "gateway") ?? graph.services[0];
-  const lines = ["flowchart LR"];
+  const lines = ["flowchart TB"];
   let renderedEdges = 0;
   if (gateway) {
     lines.push(`  user["Engineer / Client"] --> ${mermaidId(gateway.id)}`);
@@ -47,15 +47,25 @@ export function renderSystemContext(graph: AtlasGraph): MermaidDiagram {
 
 export function renderContainerDiagram(graph: AtlasGraph): MermaidDiagram {
   const lines = ["flowchart TB", `  subgraph firm["${escapeMermaidLabel(graph.firm)}"]`];
-  for (const service of graph.services) {
-    const ports = service.ports.length > 0 ? ` :${service.ports.join(",")}` : "";
-    lines.push(`    ${mermaidId(service.id)}["${escapeMermaidLabel(`${service.name}${ports}`)}"]`);
-  }
-  for (const datastore of graph.datastores) {
-    lines.push(`    ${mermaidId(datastore.id)}[("${escapeMermaidLabel(`${datastore.name} / ${datastore.datastoreKind}`)}")]`);
-  }
-  for (const queue of graph.queues) {
-    lines.push(`    ${mermaidId(queue.id)}{{"${escapeMermaidLabel(queue.name)}"}}`);
+  const layers: Array<{ id: string; title: string; layer: string }> = [
+    { id: "layer_ingestion", title: "Ingestion", layer: "ingestion" },
+    { id: "layer_processing", title: "Processing", layer: "processing" },
+    { id: "layer_storage", title: "Storage", layer: "storage" },
+    { id: "layer_serving", title: "Serving", layer: "serving" },
+  ];
+  for (const layer of layers) {
+    lines.push(`    subgraph ${layer.id}["${layer.title}"]`);
+    for (const service of graph.services.filter((node) => (node.layer ?? "processing") === layer.layer)) {
+      const ports = service.ports.length > 0 ? ` :${service.ports.join(",")}` : "";
+      lines.push(`      ${mermaidId(service.id)}["${escapeMermaidLabel(`${service.name}${ports}`)}"]`);
+    }
+    for (const datastore of graph.datastores.filter((node) => (node.layer ?? "storage") === layer.layer)) {
+      lines.push(`      ${mermaidId(datastore.id)}[("${escapeMermaidLabel(`${datastore.name} / ${datastore.datastoreKind}`)}")]`);
+    }
+    for (const queue of graph.queues.filter((node) => (node.layer ?? "storage") === layer.layer)) {
+      lines.push(`      ${mermaidId(queue.id)}{{"${escapeMermaidLabel(queue.name)}"}}`);
+    }
+    lines.push("    end");
   }
   lines.push("  end");
 

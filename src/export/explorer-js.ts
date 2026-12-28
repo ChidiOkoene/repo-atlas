@@ -36,16 +36,16 @@ export const EXPLORER_JS = `
   function collectNodes(g) {
     var list = [];
     (g.services || []).forEach(function (item) {
-      list.push({ id: item.id, kind: "service", name: item.name, raw: item });
+      list.push({ id: item.id, kind: "service", name: item.name, layer: item.layer || "processing", raw: item });
     });
     (g.datastores || []).forEach(function (item) {
-      list.push({ id: item.id, kind: "datastore", name: item.name, raw: item });
+      list.push({ id: item.id, kind: "datastore", name: item.name, layer: item.layer || "storage", raw: item });
     });
     (g.queues || []).forEach(function (item) {
-      list.push({ id: item.id, kind: "queue", name: item.name, raw: item });
+      list.push({ id: item.id, kind: "queue", name: item.name, layer: item.layer || "storage", raw: item });
     });
     (g.externals || []).forEach(function (item) {
-      list.push({ id: item.id, kind: "external", name: item.name, raw: item });
+      list.push({ id: item.id, kind: "external", name: item.name, layer: "serving", raw: item });
     });
     list.sort(function (a, b) {
       if (a.kind !== b.kind) return kindOrder(a.kind) - kindOrder(b.kind);
@@ -193,36 +193,34 @@ export const EXPLORER_JS = `
     return edges;
   }
 
+  function layerOrder(layer) {
+    if (layer === "ingestion") return 0;
+    if (layer === "processing") return 1;
+    if (layer === "storage") return 2;
+    if (layer === "serving") return 3;
+    return 1;
+  }
+
   function layout(visible) {
     var positions = {};
-    var ranks = assignRanks(visible);
-    var columns = {};
-    var maxRank = 0;
+    var rows = {};
     visible.forEach(function (node) {
-      var rank = ranks[node.id] || 0;
-      maxRank = Math.max(maxRank, rank);
-      if (!columns[rank]) columns[rank] = [];
-      columns[rank].push(node);
+      var rank = layerOrder(node.layer);
+      if (!rows[rank]) rows[rank] = [];
+      rows[rank].push(node);
     });
-    var tallest = 1;
-    Object.keys(columns).forEach(function (key) {
-      columns[key].sort(function (a, b) {
+    Object.keys(rows).forEach(function (key) {
+      rows[key].sort(function (a, b) {
         if (a.kind !== b.kind) return kindOrder(a.kind) - kindOrder(b.kind);
         return a.name.localeCompare(b.name);
       });
-      tallest = Math.max(tallest, columns[key].length);
     });
-    var wrap = 8;
-    var bandHeight = tallest * (NODE_H + 36);
-    for (var rank = 0; rank <= maxRank; rank += 1) {
-      var group = columns[rank] || [];
-      var colOffset = Math.max(0, (tallest - group.length) * (NODE_H + 36) / 2);
-      var band = Math.floor(rank / wrap);
-      var col = rank % wrap;
+    for (var rank = 0; rank <= 3; rank += 1) {
+      var group = rows[rank] || [];
       group.forEach(function (node, index) {
         positions[node.id] = {
-          x: 24 + col * (NODE_W + 64),
-          y: 24 + band * bandHeight + colOffset + index * (NODE_H + 36)
+          x: 24 + index * (NODE_W + 64),
+          y: 36 + rank * (NODE_H + 88)
         };
       });
     }

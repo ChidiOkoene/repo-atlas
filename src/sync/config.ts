@@ -11,7 +11,7 @@ import {
   type RepoAtlasRepoConfig,
 } from "./types.js";
 
-const TOP_LEVEL_KEYS = new Set(["version", "workspace", "vault", "html", "repos"]);
+const TOP_LEVEL_KEYS = new Set(["version", "workspace", "vault", "html", "repos", "overrides"]);
 const REPO_KEYS = new Set(["name", "url", "ref", "depth"]);
 
 export async function resolveConfigPath(explicit: string | undefined, cwd = process.cwd()): Promise<string> {

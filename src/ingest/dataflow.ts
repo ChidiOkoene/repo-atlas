@@ -1,0 +1,365 @@
+import path from "node:path";
+import type { RawCall } from "../domain/types.js";
+import { warning, type IngestWarning } from "../domain/warnings.js";
+import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
+import { asRecord, asString, tryParseYamlDocument } from "./yaml.js";
+
+const WRITE_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
+  { regex: /\bINSERT\s+INTO\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
+  { regex: /\bUPDATE\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
+  { regex: /\bDELETE\s+FROM\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
+  { regex: /\bMERGE\s+INTO\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
+  { regex: /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
+  { regex: /\.(?:insert(?:One|Many)?|update(?:One|Many)?|replaceOne|upsert|delete(?:One|Many)?)\s*\(/g },
+  { regex: /\.(?:setex|hset|lpush|rpush|sadd)\s*\(/g },
+  { regex: /\b(?:redis|cache|client)\.set\s*\(/g },
+  { regex: /\.(?:upsert|upload_points|upload_collection)\s*\(/g },
+  { regex: /\b(?:load_table_from_|insert_rows|create_table)\w*\s*\(/gi },
+];
+
+const READ_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
+  { regex: /\bSELECT\b[\s\S]{0,200}?\bFROM\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
+  { regex: /\.(?:find(?:One|Many)?|find_one|aggregate|hget|smembers|lrange)\s*\(/g },
+  { regex: /\b(?:redis|cache)\.get\s*\(/g },
+  { regex: /\.(?:search|retrieve|scroll|query_points|recommend)\s*\(/g },
+  { regex: /\.(?:list_rows|get_table)\s*\(/g },
+];
+
+const RESOURCE_HINTS: RegExp[] = [
+  /\bcollection(?:_name)?\s*[:=]\s*["']([^"']+)["']/gi,
+  /\btable(?:_name|Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
+  /\bbucket(?:_name)?\s*[:=]\s*["']([^"']+)["']/gi,
+  /\bdataset(?:Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
+];
+
+export interface DataflowExtractResult {
+  calls: RawCall[];
+  warnings: IngestWarning[];
+}
+
+export function tagDatastoreAccess(
+  serviceId: string,
+  file: string,
+  text: string,
+  lines: LineIndex,
+  dbCalls: RawCall[],
+): RawCall[] {
+  if (dbCalls.length === 0) {
+    return [];
+  }
+  const fallbackHint = dbCalls[0]?.targetHint ?? "datastore";
+  const fallbackResource = firstResourceHint(text);
+  const tagged: RawCall[] = [];
+
+  for (const pattern of WRITE_PATTERNS) {
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "write", fallbackHint, fallbackResource);
+  }
+  for (const pattern of READ_PATTERNS) {
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "read", fallbackHint, fallbackResource);
+  }
+  return tagged;
+}
+
+export async function extractDbtCalls(
+  workspace: string,
+  serviceId: string,
+  repoAbsPath: string,
+): Promise<DataflowExtractResult> {
+  const files = await walkFiles(repoAbsPath);
+  const calls: RawCall[] = [];
+  const warnings: IngestWarning[] = [];
+  const isDbt = files.some((file) => path.basename(file) === "dbt_project.yml" || path.basename(file) === "dbt_project.yaml");
+  if (!isDbt && !files.some((file) => /(?:^|\/)(?:models|sources)\//.test(relativePosix(repoAbsPath, file)))) {
+    const hasSqlModel = files.some((file) => file.endsWith(".sql") && /(?:^|\/)models\//.test(file));
+    if (!hasSqlModel) {
+      return { calls, warnings };
+    }
+  }
+
+  for (const file of files) {
+    const rel = relativePosix(workspace, file);
+    const base = path.basename(file).toLowerCase();
+    try {
+      if (base.endsWith(".yml") || base.endsWith(".yaml")) {
+        const text = await readTextIfSource(file);
+        if (text === undefined) {
+          continue;
+        }
+        calls.push(...extractDbtYaml(serviceId, rel, text));
+      } else if (base.endsWith(".sql")) {
+        const text = await readTextIfSource(file);
+        if (text === undefined) {
+          continue;
+        }
+        calls.push(...extractDbtSql(serviceId, rel, text, file));
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("dbt-parse", `Could not read dbt file: ${message}`, rel));
+    }
+  }
+  return { calls, warnings };
+}
+
+export async function extractWorkflowCalls(
+  workspace: string,
+  repos: Array<{ id: string; absPath: string }>,
+): Promise<DataflowExtractResult> {
+  const files = await walkFiles(workspace);
+  const calls: RawCall[] = [];
+  const warnings: IngestWarning[] = [];
+
+  for (const file of files) {
+    const base = path.basename(file).toLowerCase();
+    if (!base.endsWith(".yml") && !base.endsWith(".yaml")) {
+      continue;
+    }
+    const rel = relativePosix(workspace, file);
+    if (/(^|\/)(k8s|kubernetes|manifests|deploy)\//.test(rel) || /compose/.test(base)) {
+      continue;
+    }
+    try {
+      const text = await readTextIfSource(file);
+      if (text === undefined || !looksLikeWorkflow(text, base)) {
+        continue;
+      }
+      const owner = ownerServiceId(workspace, file, repos) ?? workflowServiceId(base);
+      calls.push(...extractWorkflowYaml(owner, rel, text));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("workflow-parse", `Could not read workflow file: ${message}`, rel));
+    }
+  }
+  return { calls, warnings };
+}
+
+function collectAccess(
+  calls: RawCall[],
+  serviceId: string,
+  file: string,
+  text: string,
+  lines: LineIndex,
+  pattern: { regex: RegExp; resourceGroup?: number },
+  access: "read" | "write",
+  fallbackHint: string,
+  fallbackResource: string | undefined,
+): void {
+  pattern.regex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.regex.exec(text)) !== null) {
+    const resource = cleanResource(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined) ?? fallbackResource;
+    const line = lines.lineAt(match.index);
+    const call: RawCall = {
+      fromServiceId: serviceId,
+      protocol: "db",
+      targetHint: fallbackHint,
+      access,
+      confidence: resource ? 0.9 : 0.6,
+      contract: `${access}:${resource ?? fallbackHint}`,
+      evidence: {
+        file,
+        line,
+        snippet: lines.snippet(line).trim().slice(0, 240),
+        extractor: access === "write" ? "source-data-write" : "source-data-read",
+      },
+    };
+    if (resource) {
+      call.resource = resource;
+    }
+    calls.push(call);
+    if (match[0].length === 0) {
+      pattern.regex.lastIndex += 1;
+    }
+  }
+}
+
+function firstResourceHint(text: string): string | undefined {
+  for (const pattern of RESOURCE_HINTS) {
+    pattern.lastIndex = 0;
+    const match = pattern.exec(text);
+    const value = cleanResource(match?.[1]);
+    if (value) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function extractDbtYaml(serviceId: string, file: string, text: string): RawCall[] {
+  const parsed = tryParseYamlDocument(text);
+  const rec = asRecord(parsed.value);
+  if (!rec) {
+    return [];
+  }
+  const lines = new LineIndex(text);
+  const calls: RawCall[] = [];
+  const sources = Array.isArray(rec.sources) ? rec.sources : [];
+  for (const source of sources) {
+    const sourceRec = asRecord(source);
+    const tables = sourceRec && Array.isArray(sourceRec.tables) ? sourceRec.tables : [];
+    const sourceName = sourceRec ? asString(sourceRec.name) : undefined;
+    for (const table of tables) {
+      const tableRec = asRecord(table);
+      const tableName = tableRec ? asString(tableRec.name) : asString(table);
+      if (!tableName) {
+        continue;
+      }
+      const resource = sourceName ? `${sourceName}.${tableName}` : tableName;
+      const line = findLine(text, tableName);
+      calls.push(dbtCall(serviceId, file, lines, line, "read", resource, "dbt-source"));
+    }
+  }
+  return calls;
+}
+
+function extractDbtSql(serviceId: string, file: string, text: string, absPath: string): RawCall[] {
+  const lines = new LineIndex(text);
+  const calls: RawCall[] = [];
+  const modelName = path.basename(absPath, path.extname(absPath));
+  const writeLine = 1;
+  calls.push(dbtCall(serviceId, file, lines, writeLine, "write", modelName, "dbt-model"));
+
+  const sourceRef = /\{\{\s*source\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)\s*\}\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = sourceRef.exec(text)) !== null) {
+    const resource = `${match[1]}.${match[2]}`;
+    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-source"));
+  }
+  const refCall = /\{\{\s*ref\s*\(\s*["']([^"']+)["']\s*\)\s*\}\}/g;
+  while ((match = refCall.exec(text)) !== null) {
+    const resource = match[1];
+    if (!resource) {
+      continue;
+    }
+    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-ref"));
+  }
+  return calls;
+}
+
+function dbtCall(
+  serviceId: string,
+  file: string,
+  lines: LineIndex,
+  line: number,
+  access: "read" | "write",
+  resource: string,
+  extractor: string,
+): RawCall {
+  return {
+    fromServiceId: serviceId,
+    protocol: "db",
+    targetHint: "dbt",
+    access,
+    resource,
+    confidence: 0.95,
+    contract: `${access}:${resource}`,
+    evidence: {
+      file,
+      line,
+      snippet: lines.snippet(line).trim().slice(0, 240) || resource,
+      extractor,
+    },
+  };
+}
+
+function looksLikeWorkflow(text: string, base: string): boolean {
+  if (/\.workflows?\.ya?ml$/.test(base) || base === "workflow.yaml" || base === "workflow.yml") {
+    return true;
+  }
+  return /\bsteps\s*:/.test(text) && (/\bcall\s*:/.test(text) || /\bmain\s*:/.test(text)) && /googleapis|http\.(get|post|put|patch|delete)|workflow/i.test(text);
+}
+
+function extractWorkflowYaml(serviceId: string, file: string, text: string): RawCall[] {
+  const parsed = tryParseYamlDocument(text);
+  const lines = new LineIndex(text);
+  const calls: RawCall[] = [];
+  walkWorkflow(parsed.value, (target, lineHint) => {
+    const line = findLine(text, lineHint) || 1;
+    calls.push({
+      fromServiceId: serviceId,
+      protocol: "http",
+      targetHint: target,
+      contract: `workflow:${target}`,
+      confidence: 0.85,
+      evidence: {
+        file,
+        line,
+        snippet: lines.snippet(line).trim().slice(0, 240) || target,
+        extractor: "workflow-trigger",
+      },
+    });
+  });
+  return calls;
+}
+
+function walkWorkflow(value: unknown, visit: (target: string, lineHint: string) => void): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      walkWorkflow(item, visit);
+    }
+    return;
+  }
+  const rec = asRecord(value);
+  if (!rec) {
+    return;
+  }
+  const call = asString(rec.call);
+  const args = asRecord(rec.args);
+  const url = args ? asString(args.url) ?? asString(args.endpoint) : undefined;
+  const name = args ? asString(args.name) ?? asString(args.job) : undefined;
+  if (call && url) {
+    const host = hostHint(url);
+    if (host) {
+      visit(host, url);
+    }
+  } else if (call && name) {
+    visit(name.split("/").pop() ?? name, name);
+  } else if (call && /http|run|job|function/i.test(call) && asString(rec.name)) {
+    visit(asString(rec.name) ?? call, call);
+  }
+  for (const child of Object.values(rec)) {
+    walkWorkflow(child, visit);
+  }
+}
+
+function hostHint(url: string): string | undefined {
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+      return new URL(url).hostname.split(".")[0];
+    }
+  } catch {
+    return undefined;
+  }
+  const host = url.replace(/^\/+/, "").split("/")[0];
+  return host && host.length > 0 ? host : undefined;
+}
+
+function ownerServiceId(
+  workspace: string,
+  file: string,
+  repos: Array<{ id: string; absPath: string }>,
+): string | undefined {
+  const resolved = path.resolve(file);
+  const match = repos.find((repo) => resolved === repo.absPath || resolved.startsWith(`${repo.absPath}${path.sep}`));
+  return match?.id;
+}
+
+function workflowServiceId(base: string): string {
+  return base.replace(/\.ya?ml$/, "") || "workflow";
+}
+
+function findLine(text: string, needle: string): number {
+  const index = text.split(/\r?\n/).findIndex((line) => line.includes(needle));
+  return index >= 0 ? index + 1 : 1;
+}
+
+function cleanResource(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const cleaned = value.replace(/["'`]/g, "").trim();
+  if (!cleaned || cleaned.length < 2 || /^(select|from|where|into|table)$/i.test(cleaned)) {
+    return undefined;
+  }
+  return cleaned;
+}

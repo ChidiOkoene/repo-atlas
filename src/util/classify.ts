@@ -75,6 +75,8 @@ export function languageFromManifest(fileName: string): Language {
     case "Cargo.toml":
       return "rust";
     case "Dockerfile":
+    case "dbt_project.yml":
+    case "dbt_project.yaml":
       return "unknown";
     default:
       return "unknown";

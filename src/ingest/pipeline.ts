@@ -10,6 +10,7 @@ import { findComposeFiles, parseComposeFile } from "./compose.js";
 import { discoverRepos, readWorkspaceConfig } from "./discover.js";
 import { findKubernetesFiles, parseKubernetesFile } from "./kubernetes.js";
 import { findOpenApiFiles, parseOpenApiFile } from "./openapi.js";
+import { extractDbtCalls, extractWorkflowCalls } from "./dataflow.js";
 import { extractSourceCalls } from "./source.js";
 
 export async function ingestWorkspace(workspaceInput: string): Promise<IngestInventory> {
@@ -96,10 +97,35 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
       const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env);
       appendAll(calls, extracted.calls);
       appendAll(warnings, extracted.warnings);
+      const dbt = await extractDbtCalls(workspace, repo.id, repo.absPath);
+      appendAll(calls, dbt.calls);
+      appendAll(warnings, dbt.warnings);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("repo-ingest", `Failed to ingest repository: ${message}`, repo.relPath));
     }
+  }
+
+  try {
+    const workflows = await extractWorkflowCalls(
+      workspace,
+      repos.map((repo) => ({ id: repo.id, absPath: repo.absPath })),
+    );
+    appendAll(calls, workflows.calls);
+    appendAll(warnings, workflows.warnings);
+    for (const call of workflows.calls) {
+      if (!repos.some((repo) => repo.id === call.fromServiceId) && !hints.some((hint) => hint.id === call.fromServiceId)) {
+        hints.push({
+          id: call.fromServiceId,
+          name: call.fromServiceId,
+          role: "service",
+          evidence: call.evidence,
+        });
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    warnings.push(warning("workflow-parse", `Failed to scan workflow files: ${message}`));
   }
 
   for (const repo of repos) {
@@ -124,6 +150,7 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
     dependsOn,
     portsByService,
     warnings,
+    ...(config.overrides ? { overrides: config.overrides } : {}),
   };
 }
 

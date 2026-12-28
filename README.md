@@ -23,7 +23,7 @@ Single-repo wikis describe one service at a time. Hosted internal developer port
 
 | Capability | What you get |
 | --- | --- |
-| **Multi-repo ingest** | `repo-atlas sync` clones or updates repos listed in `repo-atlas.yaml`. `repo-atlas ingest` scans REST/OpenAPI, Protobuf/gRPC, GraphQL, Kafka/queues, Docker Compose, Kubernetes, and Terraform. |
+| **Multi-repo ingest** | `repo-atlas sync` clones or updates repos listed in `repo-atlas.yaml`. `repo-atlas ingest` scans REST/OpenAPI, Protobuf/gRPC, GraphQL, Kafka/queues, Docker Compose, Kubernetes, Terraform, Qdrant, BigQuery, dbt, and Google Cloud Workflows. |
 | **Living architecture vault** | Firm-wide `ARD.md`, `CONTRACTS.md`, Mermaid diagrams, and a per-service `FIRST-WEEK-GUIDE.md` onboarding vault. |
 | **Architecture drift** | Re-ingest writes `DRIFT.md`. `repo-atlas drift --fail-on-drift` compares two `atlas-graph.json` snapshots and can fail CI. |
 | **Offline Atlas Explorer** | `repo-atlas export-html` writes one self-contained HTML file with a clickable service graph, blast-radius highlighting, contracts, onboarding, drift, and light/dark themes. |
@@ -185,7 +185,13 @@ my-firm/
   notifications/
 ```
 
-Each child directory with a recognized manifest (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles) is treated as a service repository. Image-only Compose/Kubernetes workloads such as Postgres, Redis, and Kafka become datastore or queue nodes.
+Each child directory with a recognized manifest (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles, `dbt_project.yml`) is treated as a service repository. Image-only Compose/Kubernetes workloads such as Postgres, Redis, Kafka, and Qdrant become datastore or queue nodes.
+
+Datastore kinds come from an open detector registry. Built-in detectors currently cover Postgres, MySQL, MongoDB, Redis, SQLite, DynamoDB, MSSQL, Qdrant, and BigQuery. Third parties can register more detectors in process with `registerDatastoreDetector()`.
+
+When a service writes a named resource that another service reads, RepoAtlas infers a data-flow edge and records confidence plus file/line evidence. Graphs render top to bottom: ingestion, processing (including ML and RAG services), storage, then serving.
+
+Manual overrides live in workspace `repo-atlas.yaml`. See [docs/OVERRIDES.md](docs/OVERRIDES.md).
 
 ## Examples and docs
 
@@ -193,6 +199,7 @@ Each child directory with a recognized manifest (`package.json`, `pyproject.toml
 - [examples/cedar-relay](examples/cedar-relay) — fictional catalog firm with Protobuf/gRPC, GraphQL, and Terraform
 - [examples/repo-atlas.yaml](examples/repo-atlas.yaml) — fictional multi-repo sync manifest; the URLs are examples only
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — component boundaries, domain model, and pipeline stages
+- [docs/OVERRIDES.md](docs/OVERRIDES.md) — `repo-atlas.yaml` override schema for edges and layers
 - [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md) — Action inputs, outputs, and sticky comment behavior
 
 These fixtures exist to exercise the CLI. They are not production systems and contain no real credentials or third-party internal data.
@@ -202,6 +209,13 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - Runtime tracing, service execution, and production telemetry are out of scope
 - There is no hosted web UI, auth, or multi-tenant service
 - `sync` clones git remotes listed in `repo-atlas.yaml`; it does not call GitHub or GitLab hosting APIs
+- Extraction is static and heuristic. Dynamic SQL, ORM wrappers, generated clients, and resource names built at runtime are often missed
+- Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. It does not parse a full language AST
+- Inferred service-to-service data edges require the same resolved resource name on both the write and the read
+- Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
+- dbt extraction covers `sources`, `ref()`, and model files. Macros, snapshots, seeds, and incremental predicates are not fully modeled
+- Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden
+- Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, GCS/S3 object layouts, and most SaaS warehouses are not first-class unless added as detectors
 
 ## Development
 
