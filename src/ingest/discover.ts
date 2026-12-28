@@ -1,8 +1,8 @@
 import path from "node:path";
-import type { DiscoveredRepo, Language, PackageManager, WorkspaceConfig } from "../domain/types.js";
+import type { DiscoveredRepo, Language, PackageManager, PythonInstall, WorkspaceConfig } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { languageFromManifest, refineJsLanguage } from "../util/classify.js";
-import { listDirEntries, pathExists, readText } from "../util/fs.js";
+import { isInside, listDirEntries, pathExists, readText } from "../util/fs.js";
 import { asRecord, asStringArray, tryParseJson, tryParseYamlDocument } from "./yaml.js";
 
 const MANIFESTS = [
@@ -113,7 +113,8 @@ async function addRepo(
   }
   const language = await detectLanguage(absPath, manifest.file);
   const name = await readRepoName(absPath, manifest.file, path.basename(absPath === workspace ? workspace : absPath));
-  const packageMeta = await readPackageMeta(absPath);
+  const packageMeta = await readPackageMeta(absPath, workspace);
+  const pythonInstall = language === "python" ? await detectPythonInstall(absPath) : undefined;
   const id = normalized === "." ? path.basename(workspace) : normalized;
   const repo: DiscoveredRepo = {
     id,
@@ -127,6 +128,9 @@ async function addRepo(
   }
   if (packageMeta.scripts) {
     repo.scripts = packageMeta.scripts;
+  }
+  if (pythonInstall) {
+    repo.pythonInstall = pythonInstall;
   }
   repos.push(repo);
   seen.add(normalized);
@@ -261,19 +265,12 @@ async function detectLanguage(
 
 async function readPackageMeta(
   repoPath: string,
+  workspace: string,
 ): Promise<{ packageManager?: PackageManager; scripts?: Record<string, string> }> {
   const result: { packageManager?: PackageManager; scripts?: Record<string, string> } = {};
-  if (await pathExists(path.join(repoPath, "pnpm-lock.yaml"))) {
-    result.packageManager = "pnpm";
-  } else if (await pathExists(path.join(repoPath, "yarn.lock"))) {
-    result.packageManager = "yarn";
-  } else if (
-    (await pathExists(path.join(repoPath, "bun.lockb"))) ||
-    (await pathExists(path.join(repoPath, "bun.lock")))
-  ) {
-    result.packageManager = "bun";
-  } else if (await pathExists(path.join(repoPath, "package-lock.json"))) {
-    result.packageManager = "npm";
+  const detected = await detectPackageManager(repoPath, workspace);
+  if (detected) {
+    result.packageManager = detected;
   } else if (await pathExists(path.join(repoPath, "package.json"))) {
     result.packageManager = "npm";
   }
@@ -294,6 +291,51 @@ async function readPackageMeta(
     }
   }
   return result;
+}
+
+async function detectPackageManager(repoPath: string, workspace: string): Promise<PackageManager | undefined> {
+  const workspaceRoot = path.resolve(workspace);
+  let current = path.resolve(repoPath);
+  while (true) {
+    const manager = await lockfileManager(current);
+    if (manager) {
+      return manager;
+    }
+    if (current === workspaceRoot) {
+      return undefined;
+    }
+    const parent = path.dirname(current);
+    if (parent === current || (!isInside(workspaceRoot, parent) && parent !== workspaceRoot)) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
+async function lockfileManager(dir: string): Promise<PackageManager | undefined> {
+  if (await pathExists(path.join(dir, "pnpm-lock.yaml"))) {
+    return "pnpm";
+  }
+  if (await pathExists(path.join(dir, "yarn.lock"))) {
+    return "yarn";
+  }
+  if ((await pathExists(path.join(dir, "bun.lockb"))) || (await pathExists(path.join(dir, "bun.lock")))) {
+    return "bun";
+  }
+  if (await pathExists(path.join(dir, "package-lock.json"))) {
+    return "npm";
+  }
+  return undefined;
+}
+
+async function detectPythonInstall(repoPath: string): Promise<PythonInstall> {
+  if ((await pathExists(path.join(repoPath, "pyproject.toml"))) || (await pathExists(path.join(repoPath, "setup.py")))) {
+    return "editable";
+  }
+  if (await pathExists(path.join(repoPath, "requirements.txt"))) {
+    return "requirements";
+  }
+  return "editable";
 }
 
 async function readRepoName(

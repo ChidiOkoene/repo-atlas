@@ -3,6 +3,7 @@ export type {
   BlastRadiusReport,
   DatastoreNode,
   DriftEvent,
+  DriftReport,
   Edge,
   Endpoint,
   Evidence,
@@ -13,5 +14,7 @@ export type {
 export { ingestWorkspace } from "./ingest/pipeline.js";
 export { buildGraph, findService, isAtlasGraph } from "./graph/build.js";
 export { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
+export { diffGraphs, baselineDriftReport } from "./drift/diff.js";
+export { formatDriftMarkdown, formatDriftText } from "./drift/format.js";
 export { writeVault } from "./vault/render.js";
 export { runCli } from "./cli.js";

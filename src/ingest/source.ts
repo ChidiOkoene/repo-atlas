@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Evidence, RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
+import { appendAll } from "../util/append.js";
 import { hostFromUrl } from "../util/classify.js";
 import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
 
@@ -81,10 +82,10 @@ export async function extractSourceCalls(
         continue;
       }
       const lines = new LineIndex(text);
-      calls.push(...extractHttpCalls(serviceId, rel, text, env, lines));
-      calls.push(...extractQueueCalls(serviceId, rel, text, lines));
-      calls.push(...extractDbCalls(serviceId, rel, text, env, lines));
-      calls.push(...extractEnvUrlCalls(serviceId, rel, text, env, lines));
+      appendAll(calls, extractHttpCalls(serviceId, rel, text, env, lines));
+      appendAll(calls, extractQueueCalls(serviceId, rel, text, lines));
+      appendAll(calls, extractDbCalls(serviceId, rel, text, env, lines));
+      appendAll(calls, extractEnvUrlCalls(serviceId, rel, text, env, lines));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("source-read", `Could not read source file: ${message}`, rel));

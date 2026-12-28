@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatWarnings } from "./domain/warnings.js";
+import { diffGraphs } from "./drift/diff.js";
+import { formatDriftMarkdown, formatDriftText } from "./drift/format.js";
+import { loadAtlasGraphFile } from "./drift/load.js";
 import { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
 import { buildGraph, isAtlasGraph } from "./graph/build.js";
 import { discoverRepos } from "./ingest/discover.js";
@@ -34,6 +37,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return await runIngest(args.slice(1), io);
       case "blast-radius":
         return await runBlastRadius(args.slice(1), io);
+      case "drift":
+        return await runDrift(args.slice(1), io);
       default:
         io.stderr.write(`Unknown command: ${command}\n\n${helpText()}`);
         return 1;
@@ -74,10 +79,17 @@ async function runIngest(args: string[], io: CliIo): Promise<number> {
 
   const inventory = await ingestWorkspace(workspaceAbs);
   const graph = buildGraph(inventory);
-  await writeVault(graph, outAbs);
+  const drift = await writeVault(graph, outAbs);
   io.stdout.write(
     `Wrote vault for ${graph.firm} to ${outAbs} (${graph.services.length} services, ${graph.edges.length} edges)\n`,
   );
+  if (drift.baseline) {
+    io.stdout.write("Drift baseline established; wrote DRIFT.md\n");
+  } else if (drift.hasDrift) {
+    io.stdout.write("Architecture drift detected; wrote DRIFT.md\n");
+  } else {
+    io.stdout.write("No architecture drift detected; wrote DRIFT.md\n");
+  }
   if (graph.services.length === 0) {
     io.stderr.write("Warning: workspace yielded 0 services\n");
   }
@@ -123,6 +135,47 @@ async function runBlastRadius(args: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function runDrift(args: string[], io: CliIo): Promise<number> {
+  const positional = positionalArgs(args);
+  const oldPath = positional[0];
+  const newPath = positional[1];
+  if (!oldPath || !newPath) {
+    io.stderr.write("Usage: repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]\n");
+    return 1;
+  }
+
+  let previous;
+  let next;
+  try {
+    previous = await loadAtlasGraphFile(path.resolve(oldPath), "old");
+    next = await loadAtlasGraphFile(path.resolve(newPath), "new");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`${message}\n`);
+    return 1;
+  }
+
+  const report = diffGraphs(previous, next);
+  const out = flagValue(args, "--out");
+  if (args.includes("--json")) {
+    io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else if (!out) {
+    io.stdout.write(formatDriftText(report));
+  }
+
+  if (out) {
+    await writeFile(path.resolve(out), formatDriftMarkdown(report), "utf8");
+    if (!args.includes("--json")) {
+      io.stdout.write(`Wrote drift report to ${path.resolve(out)}\n`);
+    }
+  }
+
+  if (args.includes("--fail-on-drift") && report.hasDrift) {
+    return 2;
+  }
+  return 0;
+}
+
 function flagValue(args: string[], flag: string): string | undefined {
   for (const arg of args) {
     if (arg.startsWith(`${flag}=`)) {
@@ -157,6 +210,7 @@ function helpText(): string {
 Usage:
   repo-atlas ingest <workspace> --out <vault> [--force]
   repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
+  repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
   repo-atlas --help
 `;
 }

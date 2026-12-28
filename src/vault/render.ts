@@ -1,23 +1,42 @@
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { AtlasGraph, BlastRadiusReport, ServiceNode } from "../domain/types.js";
+import type { AtlasGraph, BlastRadiusReport, DriftReport, ServiceNode } from "../domain/types.js";
 import { safeFolderName } from "../domain/ids.js";
 import { warning } from "../domain/warnings.js";
+import { baselineDriftReport, diffGraphs } from "../drift/diff.js";
+import { formatDriftMarkdown } from "../drift/format.js";
 import { analyzeBlastRadius, formatBlastRadius } from "../graph/blast-radius.js";
-import { nodeName } from "../graph/build.js";
+import { isAtlasGraph, nodeName } from "../graph/build.js";
 import { escapeMarkdownCell, markdownLink } from "../util/escape.js";
-import { isStrictlyInside } from "../util/fs.js";
-import { renderContainerDiagram, renderServiceNeighborhood, renderSystemContext } from "./mermaid.js";
+import { isStrictlyInside, pathExists } from "../util/fs.js";
+import {
+  renderContainerDiagram,
+  renderServiceNeighborhood,
+  renderSystemContext,
+  type MermaidDiagram,
+} from "./mermaid.js";
 
-export async function writeVault(graph: AtlasGraph, outDir: string): Promise<void> {
+const MANIFEST_NAME = ".repo-atlas-manifest.json";
+
+interface VaultManifest {
+  version: 1;
+  generator: "repo-atlas";
+  managedServiceFolders: string[];
+}
+
+export async function writeVault(graph: AtlasGraph, outDir: string): Promise<DriftReport> {
   await mkdir(outDir, { recursive: true });
   const servicesRoot = path.join(outDir, "services");
   await mkdir(servicesRoot, { recursive: true });
+
+  const previous = await loadPreviousVaultState(outDir);
+  const drift = previous.graph ? diffGraphs(previous.graph, graph) : baselineDriftReport();
 
   await writeFile(path.join(outDir, "atlas-graph.json"), `${JSON.stringify(graph, null, 2)}\n`, "utf8");
   await writeFile(path.join(outDir, "README.md"), renderFirmIndex(graph), "utf8");
   await writeFile(path.join(outDir, "ARD.md"), renderArd(graph), "utf8");
   await writeFile(path.join(outDir, "CONTRACTS.md"), renderContractMatrix(graph), "utf8");
+  await writeFile(path.join(outDir, "DRIFT.md"), formatDriftMarkdown(drift), "utf8");
 
   const kept = new Set<string>();
   for (const service of graph.services) {
@@ -37,7 +56,72 @@ export async function writeVault(graph: AtlasGraph, outDir: string): Promise<voi
     await writeFile(path.join(serviceDir, "FIRST-WEEK-GUIDE.md"), renderFirstWeekGuide(graph, service, blast), "utf8");
   }
 
-  await pruneStaleServiceDirs(servicesRoot, kept);
+  await pruneStaleServiceDirs(servicesRoot, kept, previous.managedFolders);
+  await writeManifest(outDir, [...kept].sort());
+  return drift;
+}
+
+async function loadPreviousVaultState(
+  outDir: string,
+): Promise<{ graph?: AtlasGraph; managedFolders: Set<string> }> {
+  const managedFolders = new Set<string>();
+  const manifest = await readManifest(path.join(outDir, MANIFEST_NAME));
+  if (manifest) {
+    for (const folder of manifest.managedServiceFolders) {
+      managedFolders.add(folder);
+    }
+  }
+
+  const graphPath = path.join(outDir, "atlas-graph.json");
+  if (!(await pathExists(graphPath))) {
+    return { managedFolders };
+  }
+  try {
+    const parsed = JSON.parse(await readFile(graphPath, "utf8")) as unknown;
+    if (!isAtlasGraph(parsed)) {
+      return { managedFolders };
+    }
+    if (managedFolders.size === 0) {
+      for (const service of parsed.services) {
+        managedFolders.add(service.folderName || safeFolderName(service.name).folder);
+      }
+    }
+    return { graph: parsed, managedFolders };
+  } catch {
+    return { managedFolders };
+  }
+}
+
+async function readManifest(filePath: string): Promise<VaultManifest | undefined> {
+  if (!(await pathExists(filePath))) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(await readFile(filePath, "utf8")) as unknown;
+    if (typeof parsed !== "object" || parsed === null) {
+      return undefined;
+    }
+    const rec = parsed as Record<string, unknown>;
+    if (rec.generator !== "repo-atlas" || !Array.isArray(rec.managedServiceFolders)) {
+      return undefined;
+    }
+    return {
+      version: 1,
+      generator: "repo-atlas",
+      managedServiceFolders: rec.managedServiceFolders.filter((item): item is string => typeof item === "string"),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeManifest(outDir: string, managedServiceFolders: string[]): Promise<void> {
+  const manifest: VaultManifest = {
+    version: 1,
+    generator: "repo-atlas",
+    managedServiceFolders,
+  };
+  await writeFile(path.join(outDir, MANIFEST_NAME), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 }
 
 function resolveServiceFolder(service: ServiceNode): string {
@@ -47,15 +131,23 @@ function resolveServiceFolder(service: ServiceNode): string {
   return safeFolderName(service.name).folder;
 }
 
-async function pruneStaleServiceDirs(servicesRoot: string, kept: Set<string>): Promise<void> {
+async function pruneStaleServiceDirs(
+  servicesRoot: string,
+  kept: Set<string>,
+  previouslyManaged: Set<string>,
+): Promise<void> {
   const entries = await readdir(servicesRoot, { withFileTypes: true });
   for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue;
     }
-    if (!kept.has(entry.name)) {
-      await rm(path.join(servicesRoot, entry.name), { recursive: true, force: true });
+    if (kept.has(entry.name)) {
+      continue;
     }
+    if (!previouslyManaged.has(entry.name)) {
+      continue;
+    }
+    await rm(path.join(servicesRoot, entry.name), { recursive: true, force: true });
   }
 }
 
@@ -72,7 +164,7 @@ export function renderFirmIndex(graph: AtlasGraph): string {
       : "";
   return `# ${graph.firm} architecture vault
 
-Generated by RepoAtlas Milestone 1 from \`${graph.workspace}\`.
+Generated by RepoAtlas from \`${graph.workspace}\`.
 
 This vault is a portable Markdown snapshot of the firm's current service graph.
 It is meant to be opened in Obsidian, a Git repo, or any Markdown browser.
@@ -81,6 +173,7 @@ It is meant to be opened in Obsidian, a Git repo, or any Markdown browser.
 
 - [Architecture Reference Document](ARD.md)
 - [Shared contract matrix](CONTRACTS.md)
+- [Architecture drift](DRIFT.md)
 - Machine-readable graph: [atlas-graph.json](atlas-graph.json)
 
 ## Services
@@ -95,10 +188,11 @@ ${serviceLinks || "- No services discovered"}
 - External APIs: ${graph.externals.length}
 - Edges: ${graph.edges.length}
 ${warningBlock}
-## Milestone 1 limits
+## Limits
 
-This vault is produced by deterministic static extraction. It does not execute services,
-does not yet run continuous drift detection, and does not expose an MCP server.
+This vault is produced by deterministic static extraction. It does not execute services
+and does not expose an MCP server. Re-ingest writes [DRIFT.md](DRIFT.md) by comparing the
+previous \`atlas-graph.json\` snapshot with the newly built graph.
 `;
 }
 
@@ -117,18 +211,15 @@ export function renderArd(graph: AtlasGraph): string {
 
 This ARD is generated from repository, Compose, Kubernetes, OpenAPI, and source evidence.
 Every edge in [atlas-graph.json](atlas-graph.json) carries file and line evidence.
+Architecture changes since the previous vault snapshot are recorded in [DRIFT.md](DRIFT.md).
 
 ## System context
 
-\`\`\`mermaid
-${renderSystemContext(graph)}
-\`\`\`
+${renderMermaidBlock(renderSystemContext(graph), "atlas-graph.json")}
 
 ## Containers and services
 
-\`\`\`mermaid
-${renderContainerDiagram(graph)}
-\`\`\`
+${renderMermaidBlock(renderContainerDiagram(graph), "atlas-graph.json")}
 
 ## Service boundaries
 
@@ -200,9 +291,7 @@ function renderServiceOverview(graph: AtlasGraph, service: ServiceNode, blast: B
 \`${service.name}\` is a service boundary in **${graph.firm}**. The neighborhood diagram
 below is generated from extracted HTTP, queue, and datastore edges.
 
-\`\`\`mermaid
-${renderServiceNeighborhood(graph, service.id)}
-\`\`\`
+${renderMermaidBlock(renderServiceNeighborhood(graph, service.id), "DEPENDENCIES.md", "../../atlas-graph.json")}
 
 ## Owned contracts
 
@@ -232,9 +321,7 @@ function renderServiceDependencies(graph: AtlasGraph, service: ServiceNode, blas
 
   return `# ${service.name} dependencies and blast radius
 
-\`\`\`mermaid
-${renderServiceNeighborhood(graph, service.id)}
-\`\`\`
+${renderMermaidBlock(renderServiceNeighborhood(graph, service.id), "DEPENDENCIES.md", "../../atlas-graph.json")}
 
 ## CLI report
 
@@ -316,8 +403,11 @@ function localSetup(service: ServiceNode): string {
     case "typescript":
     case "javascript":
       return jsSetup(cwd, service);
-    case "python":
-      return "```bash\ncd " + cwd + "\npython -m venv .venv\nsource .venv/bin/activate\npip install -e .\npytest\n```";
+    case "python": {
+      const install =
+        service.pythonInstall === "requirements" ? "pip install -r requirements.txt" : "pip install -e .";
+      return "```bash\ncd " + cwd + "\npython -m venv .venv\nsource .venv/bin/activate\n" + install + "\npytest\n```";
+    }
     case "go":
       return "```bash\ncd " + cwd + "\ngo test ./...\ngo run .\n```";
     case "java":
@@ -389,4 +479,13 @@ function runScript(manager: NonNullable<ServiceNode["packageManager"]>, script: 
 
 function renderNodeList(items: string[]): string {
   return items.length > 0 ? items.map((item) => `- ${item}`).join("\n") : "- None extracted";
+}
+
+function renderMermaidBlock(diagram: MermaidDiagram, detailsPath: string, graphPath = "atlas-graph.json"): string {
+  const note = diagram.truncated
+    ? `\n> Diagram truncated to ${diagram.renderedEdges} edges (omitted ${diagram.omittedEdges}). See [${detailsPath}](${detailsPath}) and [${graphPath}](${graphPath}) for the full graph.\n`
+    : "";
+  return `\`\`\`mermaid
+${diagram.source}
+\`\`\`${note}`;
 }
