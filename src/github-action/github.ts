@@ -54,7 +54,7 @@ export class GitHubCommentClient {
 
   async findStickyComment(owner: string, repo: string, issueNumber: number): Promise<GithubComment | undefined> {
     const comments = await this.listIssueComments(owner, repo, issueNumber);
-    return comments.find((comment) => comment.body.includes(STICKY_MARKER));
+    return comments.find((comment) => isStickyCommentBody(comment.body));
   }
 
   async createIssueComment(owner: string, repo: string, issueNumber: number, body: string): Promise<GithubComment> {
@@ -113,6 +113,10 @@ export class GitHubCommentClient {
   private safe(message: string): string {
     return redactSecrets(message, [this.token]);
   }
+}
+
+export function isStickyCommentBody(body: string): boolean {
+  return body.trimStart().startsWith(STICKY_MARKER);
 }
 
 function asComment(value: unknown): GithubComment | undefined {

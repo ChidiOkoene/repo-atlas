@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -8,7 +8,7 @@ import { runCli } from "../src/cli.js";
 import { diffGraphs } from "../src/drift/diff.js";
 import { formatGithubPrComment, riskMeetsThreshold } from "../src/github-action/comment.js";
 import { changedFilesFromGitRefs, isSafeGitRef } from "../src/github-action/git.js";
-import { GitHubCommentClient } from "../src/github-action/github.js";
+import { GitHubCommentClient, isStickyCommentBody } from "../src/github-action/github.js";
 import { runGithubAction } from "../src/github-action/run.js";
 import { GITHUB_COMMENT_MAX_CHARS, STICKY_MARKER, type FetchLike } from "../src/github-action/types.js";
 import type { PrImpactReport, RiskLevel } from "../src/pr-impact/analyze.js";
@@ -90,6 +90,23 @@ describe("github action sticky comments", () => {
     expect(api.calls.some((call) => call.method === "POST")).toBe(false);
     expect(result.outputs["comment-id"]).toBe("250");
     expect(api.comments.find((comment) => comment.id === 250)?.body).toContain("RepoAtlas blast radius");
+  });
+
+  it("does not overwrite a human comment that only quotes the sticky marker", async () => {
+    const api = mockGithubApi();
+    api.comments.push({
+      id: 44,
+      body: `Please keep the marker ${STICKY_MARKER} in this review note.`,
+    });
+    expect(isStickyCommentBody(api.comments[0]?.body ?? "")).toBe(false);
+    expect(isStickyCommentBody(`\n  ${STICKY_MARKER}\nreport`)).toBe(true);
+
+    const result = await runAction({ fetchImpl: api.fetchImpl, commentMode: "sticky" });
+    expect(result.code).toBe(0);
+    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
+    expect(api.calls.some((call) => call.method === "POST")).toBe(true);
+    expect(api.comments.find((comment) => comment.id === 44)?.body).toContain("review note");
+    expect(result.outputs["comment-id"]).toBe("101");
   });
 
   it("skips GitHub comment APIs when comment-mode is none", async () => {
@@ -285,6 +302,119 @@ describe("github action schema, git refs, and CLI", () => {
     const help = captureIo();
     expect(await runCli(["node", "repo-atlas", "pr-comment", "--help"], help.io)).toBe(0);
     expect(help.stdout).toContain("repo-atlas pr-comment");
+  });
+
+  it("rejects unknown pr-comment flags and missing flag values", async () => {
+    const { vaultDir } = await ingestFixture();
+    const graphPath = path.join(vaultDir, "atlas-graph.json");
+
+    const unknown = captureIo();
+    expect(
+      await runCli(["node", "repo-atlas", "pr-comment", "--graph", graphPath, "--bogus"], unknown.io),
+    ).toBe(1);
+    expect(unknown.stderr).toContain("Unknown flag: --bogus");
+
+    for (const flag of [
+      "--out",
+      "--graph",
+      "--previous-graph",
+      "--repo-root",
+      "--base-ref",
+      "--head-ref",
+      "--workspace",
+      "--comment-mode",
+      "--fail-on-risk",
+    ]) {
+      const missing = captureIo();
+      expect(await runCli(["node", "repo-atlas", "pr-comment", flag], missing.io)).toBe(1);
+      expect(missing.stderr).toContain(`Missing value for ${flag}`);
+
+      const empty = captureIo();
+      expect(await runCli(["node", "repo-atlas", "pr-comment", `${flag}=`], empty.io)).toBe(1);
+      expect(empty.stderr).toContain(`Missing value for ${flag}`);
+    }
+  });
+
+  it("refuses to overwrite graph or previous-graph with --out, including aliases", async () => {
+    const { vaultDir } = await ingestFixture();
+    const graphPath = path.join(vaultDir, "atlas-graph.json");
+    const previousPath = path.join(vaultDir, "previous.json");
+    const originalGraph = await readFile(graphPath, "utf8");
+    await writeFile(previousPath, originalGraph, "utf8");
+
+    const repo = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-action-overwrite-"));
+    execFileSync("git", ["init"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "atlas@example.test"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "RepoAtlas"], { cwd: repo });
+    await writeFile(path.join(repo, "README.md"), "base\n", "utf8");
+    execFileSync("git", ["add", "README.md"], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "base"], { cwd: repo });
+    await writeFile(path.join(repo, "changed.txt"), "head\n", "utf8");
+    execFileSync("git", ["add", "changed.txt"], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "head"], { cwd: repo });
+
+    const baseArgs = [
+      "node",
+      "repo-atlas",
+      "pr-comment",
+      "--graph",
+      graphPath,
+      "--previous-graph",
+      previousPath,
+      "--base-ref",
+      "HEAD~1",
+      "--head-ref",
+      "HEAD",
+      "--repo-root",
+      repo,
+      "--comment-mode",
+      "none",
+    ];
+
+    const direct = captureIo();
+    expect(await runCli([...baseArgs, "--out", graphPath], direct.io)).toBe(1);
+    expect(direct.stderr).toContain("Refusing to overwrite the input graph file");
+    expect(await readFile(graphPath, "utf8")).toBe(originalGraph);
+
+    const previous = captureIo();
+    expect(await runCli([...baseArgs, "--out", previousPath], previous.io)).toBe(1);
+    expect(previous.stderr).toContain("Refusing to overwrite the previous graph file");
+    expect(await readFile(previousPath, "utf8")).toBe(originalGraph);
+
+    const symlinkOut = path.join(vaultDir, "graph-link.json");
+    await symlink(graphPath, symlinkOut);
+    const linked = captureIo();
+    expect(await runCli([...baseArgs, "--out", symlinkOut], linked.io)).toBe(1);
+    expect(linked.stderr).toContain("Refusing to overwrite the input graph file");
+    expect(await readFile(graphPath, "utf8")).toBe(originalGraph);
+
+    const hardOut = path.join(vaultDir, "graph-hard.json");
+    await link(graphPath, hardOut);
+    const hard = captureIo();
+    expect(await runCli([...baseArgs, "--out", hardOut], hard.io)).toBe(1);
+    expect(hard.stderr).toContain("Refusing to overwrite the input graph file");
+    expect(await readFile(graphPath, "utf8")).toBe(originalGraph);
+  });
+
+  it("refuses REPO_ATLAS_REPORT_PATH overwrite of the input graph", async () => {
+    const { vaultDir } = await ingestFixture();
+    const graphPath = path.join(vaultDir, "atlas-graph.json");
+    const originalGraph = await readFile(graphPath, "utf8");
+    const io = captureIo();
+    const code = await runGithubAction({
+      io: io.io,
+      env: {
+        REPO_ATLAS_GRAPH: graphPath,
+        REPO_ATLAS_REPORT_PATH: graphPath,
+        REPO_ATLAS_COMMENT_MODE: "none",
+        REPO_ATLAS_BASE_REF: "HEAD~1",
+        REPO_ATLAS_HEAD_REF: "HEAD",
+      },
+      listChangedFiles: () => ["orders/openapi.yaml"],
+    });
+    expect(code).toBe(1);
+    expect(io.stderr).toContain("Refusing to overwrite the input graph file");
+    expect(await readFile(graphPath, "utf8")).toBe(originalGraph);
   });
 
   it("ingests a workspace and includes drift from previous-graph", async () => {

@@ -112,7 +112,7 @@ node dist/cli.js pr-comment --graph ./vault/atlas-graph.json --base-ref origin/m
 node dist/cli.js pr-comment --workspace ./examples/harbor-market --previous-graph ./vault-old/atlas-graph.json --comment-mode none
 ```
 
-`pr-comment` defaults to `comment-mode: none` so local runs do not call GitHub. Set `GITHUB_TOKEN` in the environment if you pass `--comment-mode sticky` or `--comment-mode new`.
+`pr-comment` defaults to `comment-mode: none` so local runs do not call GitHub. Set `GITHUB_TOKEN` in the environment if you pass `--comment-mode sticky` or `--comment-mode new`. `--out` and `REPO_ATLAS_REPORT_PATH` refuse to overwrite `--graph` or `--previous-graph`, including symlink and hard-link aliases. Unknown flags and missing flag values exit 1. Sticky matching requires the marker at the start of the comment body.
 
 ## Security notes
 

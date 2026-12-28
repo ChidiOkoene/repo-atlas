@@ -6,6 +6,7 @@ import { buildGraph } from "../graph/build.js";
 import { uniqueSorted } from "../graph/paths.js";
 import { ingestWorkspace } from "../ingest/pipeline.js";
 import { analyzePrImpact } from "../pr-impact/analyze.js";
+import { sameFile } from "../util/fs.js";
 import { formatGithubPrComment, riskMeetsThreshold } from "./comment.js";
 import { changedFilesFromGitRefs } from "./git.js";
 import { GitHubApiError, GitHubCommentClient } from "./github.js";
@@ -52,6 +53,7 @@ async function executeGithubAction(
   io: ActionIo,
 ): Promise<ActionResult> {
   const inputs = resolveActionInputs(env, cwd, options.inputs ?? {});
+  assertReportPathSafe(inputs);
   const graph = await loadCurrentGraph(inputs, io);
   const listChangedFiles = options.listChangedFiles ?? changedFilesFromGitRefs;
   const changedFiles = listChangedFiles(inputs.baseRef, inputs.headRef, inputs.repoRoot);
@@ -110,6 +112,22 @@ async function loadDrift(inputs: ActionInputs, graph: AtlasGraph): Promise<Drift
   }
   const previous = await loadAtlasGraphFile(path.resolve(inputs.repoRoot, inputs.previousGraph), "previous");
   return diffGraphs(previous, graph);
+}
+
+function assertReportPathSafe(inputs: ActionInputs): void {
+  const reportPath = path.resolve(inputs.reportPath);
+  if (inputs.graph) {
+    const graphPath = path.resolve(inputs.repoRoot, inputs.graph);
+    if (sameFile(graphPath, reportPath)) {
+      throw new Error("Refusing to overwrite the input graph file with the report path");
+    }
+  }
+  if (inputs.previousGraph) {
+    const previousPath = path.resolve(inputs.repoRoot, inputs.previousGraph);
+    if (sameFile(previousPath, reportPath)) {
+      throw new Error("Refusing to overwrite the previous graph file with the report path");
+    }
+  }
 }
 
 function graphLabel(inputs: ActionInputs): string {

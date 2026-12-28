@@ -1,3 +1,4 @@
+import { realpathSync, statSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -158,6 +159,28 @@ export function lineSnippet(source: string, line: number): string {
 
 export function findLineNumber(source: string, index: number): number {
   return new LineIndex(source).lineAt(index);
+}
+
+export function sameFile(left: string, right: string): boolean {
+  const leftAbs = path.resolve(left);
+  const rightAbs = path.resolve(right);
+  if (leftAbs === rightAbs) {
+    return true;
+  }
+  try {
+    if (realpathSync(leftAbs) === realpathSync(rightAbs)) {
+      return true;
+    }
+  } catch {
+    // One of the paths may not exist yet; fall through to inode comparison.
+  }
+  try {
+    const leftStat = statSync(leftAbs);
+    const rightStat = statSync(rightAbs);
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
+  } catch {
+    return false;
+  }
 }
 
 export function isInside(parent: string, child: string): boolean {

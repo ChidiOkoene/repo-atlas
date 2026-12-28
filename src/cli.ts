@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { realpathSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatWarnings } from "./domain/warnings.js";
@@ -19,7 +18,7 @@ import { runMcpServer } from "./mcp/server.js";
 import { analyzePrImpact } from "./pr-impact/analyze.js";
 import { formatPrImpactMarkdown } from "./pr-impact/format.js";
 import { changedFilesFromGitRange, parseFilesFlag, readDiffFiles } from "./pr-impact/parse.js";
-import { isInside } from "./util/fs.js";
+import { isInside, sameFile } from "./util/fs.js";
 import { writeVault } from "./vault/render.js";
 
 export interface CliIo {
@@ -403,29 +402,28 @@ async function runPrComment(args: string[], io: CliIo): Promise<number> {
     return 0;
   }
 
+  const parsed = parsePrCommentArgs(args);
+  if (!parsed.ok) {
+    io.stderr.write(`${parsed.error}\n`);
+    return 1;
+  }
+
   try {
-    const graph = flagValue(args, "--graph") ?? "";
-    const workspace = flagValue(args, "--workspace") ?? "";
-    const previousGraph = flagValue(args, "--previous-graph") ?? "";
-    const baseRef = flagValue(args, "--base-ref") ?? "";
-    const headRef = flagValue(args, "--head-ref") ?? "";
-    const repoRoot = flagValue(args, "--repo-root") ?? process.cwd();
-    const reportPath = flagValue(args, "--out") ?? "";
-    const commentMode = parseCommentMode(flagValue(args, "--comment-mode") ?? "none");
-    const failOnRisk = parseFailOnRisk(flagValue(args, "--fail-on-risk") ?? "");
+    const commentMode = parseCommentMode(parsed.commentMode ?? "none");
+    const failOnRisk = parseFailOnRisk(parsed.failOnRisk ?? "");
 
     return await runGithubAction({
       io,
       inputs: {
-        graph,
-        workspace,
-        previousGraph,
+        graph: parsed.graph ?? "",
+        workspace: parsed.workspace ?? "",
+        previousGraph: parsed.previousGraph ?? "",
         commentMode,
         failOnRisk,
-        repoRoot,
-        ...(baseRef ? { baseRef } : {}),
-        ...(headRef ? { headRef } : {}),
-        ...(reportPath ? { reportPath } : {}),
+        repoRoot: parsed.repoRoot ?? process.cwd(),
+        ...(parsed.baseRef ? { baseRef: parsed.baseRef } : {}),
+        ...(parsed.headRef ? { headRef: parsed.headRef } : {}),
+        ...(parsed.reportPath ? { reportPath: parsed.reportPath } : {}),
       },
     });
   } catch (error) {
@@ -435,26 +433,76 @@ async function runPrComment(args: string[], io: CliIo): Promise<number> {
   }
 }
 
-function sameFile(left: string, right: string): boolean {
-  const leftAbs = path.resolve(left);
-  const rightAbs = path.resolve(right);
-  if (leftAbs === rightAbs) {
-    return true;
-  }
-  try {
-    if (realpathSync(leftAbs) === realpathSync(rightAbs)) {
-      return true;
+const PR_COMMENT_VALUE_FLAGS = new Set([
+  "--graph",
+  "--workspace",
+  "--previous-graph",
+  "--base-ref",
+  "--head-ref",
+  "--repo-root",
+  "--out",
+  "--comment-mode",
+  "--fail-on-risk",
+]);
+
+function parsePrCommentArgs(args: string[]):
+  | {
+      ok: true;
+      graph?: string;
+      workspace?: string;
+      previousGraph?: string;
+      baseRef?: string;
+      headRef?: string;
+      repoRoot?: string;
+      reportPath?: string;
+      commentMode?: string;
+      failOnRisk?: string;
     }
-  } catch {
-    // One of the paths may not exist yet; fall through to inode comparison.
+  | { ok: false; error: string } {
+  const values: Record<string, string> = {};
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (!arg.startsWith("-")) {
+      return { ok: false, error: `Unexpected argument: ${arg}\n${prCommentUsage()}` };
+    }
+    const flag = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (!PR_COMMENT_VALUE_FLAGS.has(flag)) {
+      return { ok: false, error: `Unknown flag: ${flag}\n${prCommentUsage()}` };
+    }
+    let value: string | undefined;
+    if (arg.includes("=")) {
+      value = arg.slice(flag.length + 1);
+    } else {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        return { ok: false, error: `Missing value for ${flag}\n${prCommentUsage()}` };
+      }
+      value = next;
+      i += 1;
+    }
+    if (!value) {
+      return { ok: false, error: `Missing value for ${flag}\n${prCommentUsage()}` };
+    }
+    values[flag] = value;
   }
-  try {
-    const leftStat = statSync(leftAbs);
-    const rightStat = statSync(rightAbs);
-    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
-  } catch {
-    return false;
-  }
+
+  return {
+    ok: true,
+    ...(values["--graph"] ? { graph: values["--graph"] } : {}),
+    ...(values["--workspace"] ? { workspace: values["--workspace"] } : {}),
+    ...(values["--previous-graph"] ? { previousGraph: values["--previous-graph"] } : {}),
+    ...(values["--base-ref"] ? { baseRef: values["--base-ref"] } : {}),
+    ...(values["--head-ref"] ? { headRef: values["--head-ref"] } : {}),
+    ...(values["--repo-root"] ? { repoRoot: values["--repo-root"] } : {}),
+    ...(values["--out"] ? { reportPath: values["--out"] } : {}),
+    ...(values["--comment-mode"] ? { commentMode: values["--comment-mode"] } : {}),
+    ...(values["--fail-on-risk"] ? { failOnRisk: values["--fail-on-risk"] } : {}),
+  };
+}
+
+function prCommentUsage(): string {
+  return "Usage: repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--base-ref <ref>] [--head-ref <ref>] [--previous-graph <atlas-graph.json>] [--fail-on-risk high|medium] [--comment-mode sticky|new|none] [--out <file>]";
 }
 
 const PR_IMPACT_VALUE_FLAGS = new Set(["--files", "--diff", "--git-range", "--repo-root", "--out"]);
