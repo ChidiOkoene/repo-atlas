@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { AtlasGraph, BlastRadiusReport, DriftReport, ServiceNode } from "../domain/types.js";
+import type { AtlasGraph, BlastRadiusReport, DriftReport, Endpoint, ServiceNode } from "../domain/types.js";
 import { safeFolderName } from "../domain/ids.js";
 import { warning } from "../domain/warnings.js";
 import { baselineDriftReport, diffGraphs } from "../drift/diff.js";
@@ -30,7 +30,18 @@ export async function writeVault(graph: AtlasGraph, outDir: string): Promise<Dri
   await mkdir(servicesRoot, { recursive: true });
 
   const previous = await loadPreviousVaultState(outDir);
-  const drift = previous.graph ? diffGraphs(previous.graph, graph) : baselineDriftReport();
+  if (previous.unreadable) {
+    graph.warnings.push(
+      warning(
+        "previous-graph-unreadable",
+        "Previous atlas-graph.json could not be parsed or validated; started a fresh drift baseline",
+        "atlas-graph.json",
+      ),
+    );
+  }
+  const drift = previous.graph
+    ? diffGraphs(previous.graph, graph)
+    : baselineDriftReport(previous.unreadable);
 
   await writeFile(path.join(outDir, "atlas-graph.json"), `${JSON.stringify(graph, null, 2)}\n`, "utf8");
   await writeFile(path.join(outDir, "README.md"), renderFirmIndex(graph), "utf8");
@@ -63,7 +74,7 @@ export async function writeVault(graph: AtlasGraph, outDir: string): Promise<Dri
 
 async function loadPreviousVaultState(
   outDir: string,
-): Promise<{ graph?: AtlasGraph; managedFolders: Set<string> }> {
+): Promise<{ graph?: AtlasGraph; managedFolders: Set<string>; unreadable: boolean }> {
   const managedFolders = new Set<string>();
   const manifest = await readManifest(path.join(outDir, MANIFEST_NAME));
   if (manifest) {
@@ -74,21 +85,21 @@ async function loadPreviousVaultState(
 
   const graphPath = path.join(outDir, "atlas-graph.json");
   if (!(await pathExists(graphPath))) {
-    return { managedFolders };
+    return { managedFolders, unreadable: false };
   }
   try {
     const parsed = JSON.parse(await readFile(graphPath, "utf8")) as unknown;
     if (!isAtlasGraph(parsed)) {
-      return { managedFolders };
+      return { managedFolders, unreadable: true };
     }
     if (managedFolders.size === 0) {
       for (const service of parsed.services) {
         managedFolders.add(service.folderName || safeFolderName(service.name).folder);
       }
     }
-    return { graph: parsed, managedFolders };
+    return { graph: parsed, managedFolders, unreadable: false };
   } catch {
-    return { managedFolders };
+    return { managedFolders, unreadable: true };
   }
 }
 
@@ -201,7 +212,7 @@ export function renderArd(graph: AtlasGraph): string {
     .map((service) => {
       const owns = service.endpoints
         .slice(0, 6)
-        .map((endpoint) => `${endpoint.method ?? ""} ${endpoint.path ?? ""}`.trim())
+        .map((endpoint) => formatEndpointLabel(endpoint))
         .join(", ");
       return `| ${escapeMarkdownCell(service.name)} | ${service.language} | ${escapeMarkdownCell(service.repoPath || "(infra only)")} | ${service.ports.join(", ") || "—"} | ${escapeMarkdownCell(owns || "—")} |`;
     })
@@ -209,7 +220,7 @@ export function renderArd(graph: AtlasGraph): string {
 
   return `# Architecture Reference Document — ${graph.firm}
 
-This ARD is generated from repository, Compose, Kubernetes, OpenAPI, and source evidence.
+This ARD is generated from repository, Compose, Kubernetes, OpenAPI, Protobuf/gRPC, GraphQL, Terraform, and source evidence.
 Every edge in [atlas-graph.json](atlas-graph.json) carries file and line evidence.
 Architecture changes since the previous vault snapshot are recorded in [DRIFT.md](DRIFT.md).
 
@@ -239,6 +250,10 @@ ${renderNodeList(graph.queues.map((node) => `${node.name} (${node.queueKind})`))
 
 ${renderNodeList(graph.externals.map((node) => node.name))}
 
+## Owned contracts
+
+${renderOwnedContractsTable(graph)}
+
 ## Shared contract matrix
 
 ${renderContractMatrixTable(graph)}
@@ -253,6 +268,12 @@ datastores, queues, and external APIs that \`S\` calls.
 
 export function renderContractMatrix(graph: AtlasGraph): string {
   return `# Shared contract matrix — ${graph.firm}
+
+## Owned contracts
+
+${renderOwnedContractsTable(graph)}
+
+## Call and topic contracts
 
 ${renderContractMatrixTable(graph)}
 `;
@@ -276,7 +297,7 @@ function renderServiceOverview(graph: AtlasGraph, service: ServiceNode, blast: B
     .map((endpoint) => {
       const evidence = endpoint.evidence[0];
       const loc = evidence ? ` — ${evidence.file}:${evidence.line}` : "";
-      return `- \`${endpoint.method ?? endpoint.protocol} ${endpoint.path ?? endpoint.id}\`${endpoint.summary ? ` — ${endpoint.summary}` : ""}${loc}`;
+      return `- \`${formatEndpointLabel(endpoint)}\`${endpoint.summary ? ` — ${endpoint.summary}` : ""}${loc}`;
     })
     .join("\n");
 
@@ -295,7 +316,7 @@ ${renderMermaidBlock(renderServiceNeighborhood(graph, service.id), "DEPENDENCIES
 
 ## Owned contracts
 
-${endpoints || "- No OpenAPI endpoints extracted"}
+${endpoints || "- No OpenAPI, gRPC, or GraphQL contracts extracted"}
 
 ## Blast radius snapshot
 
@@ -338,9 +359,12 @@ ${edgeLines || "- No edges extracted"}
 function renderFirstWeekGuide(graph: AtlasGraph, service: ServiceNode, blast: BlastRadiusReport): string {
   const setup = localSetup(service);
   const sampleFlow = blast.exposedContracts[0]
-    ? `${blast.exposedContracts[0].method ?? "CALL"} ${blast.exposedContracts[0].path ?? blast.exposedContracts[0].id}`
+    ? formatEndpointLabel(blast.exposedContracts[0])
     : "the primary request path in this repository";
-  const starter = blast.exposedContracts.find((endpoint) => (endpoint.method ?? "GET") === "GET") ?? blast.exposedContracts[0];
+  const starter =
+    blast.exposedContracts.find((endpoint) => endpoint.protocol === "http" && (endpoint.method ?? "GET") === "GET") ??
+    blast.exposedContracts.find((endpoint) => endpoint.protocol === "graphql" && endpoint.method === "QUERY") ??
+    blast.exposedContracts[0];
 
   return `# First-week guide — ${service.name}
 
@@ -353,9 +377,9 @@ through the code.
 ${service.endpoints.length > 0
     ? service.endpoints
         .slice(0, 8)
-        .map((endpoint) => `- ${endpoint.method ?? endpoint.protocol} ${endpoint.path ?? endpoint.id}${endpoint.summary ? ` — ${endpoint.summary}` : ""}`)
+        .map((endpoint) => `- ${formatEndpointLabel(endpoint)}${endpoint.summary ? ` — ${endpoint.summary}` : ""}`)
         .join("\n")
-    : "- Ownership is inferred from repository layout; no OpenAPI endpoints were extracted."}
+    : "- Ownership is inferred from repository layout; no OpenAPI, gRPC, or GraphQL contracts were extracted."}
 
 Datastores: ${blast.datastores.join(", ") || "none extracted"}
 Queues/topics: ${blast.queues.join(", ") || "none extracted"}
@@ -383,7 +407,7 @@ bring up shared datastores and brokers.
 
 ## Safe starter areas
 
-- Read-only path: ${starter ? `\`${starter.method ?? "GET"} ${starter.path ?? starter.id}\`` : "the health or list endpoint in this service"}
+- Read-only path: ${starter ? `\`${formatEndpointLabel(starter)}\`` : "the health or list endpoint in this service"}
 - Documentation and tests around extracted contracts
 - Avoid first-week changes to published topics (${blast.queues.join(", ") || "none extracted"}) and shared datastore schemas (${blast.datastores.join(", ") || "none extracted"})
 
@@ -472,6 +496,40 @@ function runScript(manager: NonNullable<ServiceNode["packageManager"]>, script: 
       return `npm run ${script}`;
     default: {
       const exhaustive: never = manager;
+      return exhaustive;
+    }
+  }
+}
+
+function renderOwnedContractsTable(graph: AtlasGraph): string {
+  const rows = graph.services.flatMap((service) =>
+    service.endpoints.map((endpoint) => {
+      const evidence = endpoint.evidence[0];
+      const evidenceText = evidence ? `${evidence.file}:${evidence.line}` : "—";
+      return `| ${escapeMarkdownCell(service.name)} | ${endpoint.protocol} | ${escapeMarkdownCell(formatEndpointLabel(endpoint))} | ${escapeMarkdownCell(evidenceText)} |`;
+    }),
+  );
+  return `| Service | Protocol | Contract | Evidence |
+| --- | --- | --- | --- |
+${rows.join("\n") || "| — | — | — | — |"}`;
+}
+
+export function formatEndpointLabel(endpoint: Endpoint): string {
+  switch (endpoint.protocol) {
+    case "http":
+      return `${endpoint.method ?? "HTTP"} ${endpoint.path ?? endpoint.id}`.trim();
+    case "grpc":
+      return `gRPC ${endpoint.path ?? endpoint.operationId ?? endpoint.id}`;
+    case "graphql":
+      return `GraphQL ${endpoint.method ?? "QUERY"} ${endpoint.path ?? endpoint.id}`.trim();
+    case "queue":
+      return `queue ${endpoint.path ?? endpoint.id}`;
+    case "db":
+      return `db ${endpoint.path ?? endpoint.id}`;
+    case "infra":
+      return `infra ${endpoint.path ?? endpoint.id}`;
+    default: {
+      const exhaustive: never = endpoint.protocol;
       return exhaustive;
     }
   }

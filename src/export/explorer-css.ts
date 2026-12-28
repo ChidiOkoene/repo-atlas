@@ -54,7 +54,7 @@ button { cursor: pointer; }
 .brand p { margin: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .top-actions { display: flex; gap: 8px; align-items: center; }
 .ghost, .chip, .tab {
-  border: 1px solid var(--line); background: var(--bg-soft); border-radius: 999px; padding: 6px 10px;
+  border: 1px solid var(--line); background: var(--bg-soft); border-radius: 999px; padding: 5px 8px;
 }
 .ghost:hover, .chip:hover, .tab:hover { border-color: var(--accent); }
 .tabs { display: flex; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--bg); overflow-x: auto; }
@@ -70,11 +70,11 @@ button { cursor: pointer; }
 .graph-pane { min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .side-pane, .panel { min-height: 0; }
 .toolbar {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  padding: 12px 16px; border-bottom: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  padding: 10px 16px; border-bottom: 1px solid var(--line);
 }
 .toolbar input, .panel input, .panel select {
-  background: var(--bg-soft); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; min-width: 148px;
+  background: var(--bg-soft); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; min-width: 128px;
 }
 .chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, var(--bg-soft)); border-color: var(--accent); }
 .canvas-wrap { position: relative; min-height: 0; height: 100%; background:

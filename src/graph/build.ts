@@ -328,6 +328,17 @@ function applyCall(
     return;
   }
 
+  if (call.protocol === "grpc") {
+    const target =
+      repoIdToNode.get(call.targetHint) ??
+      resolveAlias(aliasToNode, call.targetHint);
+    if (!target || !services.has(target) || target === from) {
+      return;
+    }
+    addEdge(edges, from, target, "grpc", call.contract, call.evidence);
+    return;
+  }
+
   let target = resolveAlias(aliasToNode, call.targetHint);
   if (!target) {
     const base = externalId(call.targetHint);
@@ -344,7 +355,7 @@ function applyCall(
     target = id;
   }
 
-  const kind = call.protocol === "grpc" ? "grpc" : target.startsWith("datastore:")
+  const kind = target.startsWith("datastore:")
     ? "db-access"
     : target.startsWith("queue:")
       ? "depends-on"

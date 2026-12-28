@@ -1,6 +1,9 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
+/** Skip extractable files larger than this to keep ingest bounded and linear. */
+export const MAX_EXTRACT_BYTES = 2 * 1024 * 1024;
+
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
@@ -52,6 +55,20 @@ export async function readTextIfSource(filePath: string): Promise<string | undef
     return undefined;
   }
   return stripBom(buffer.toString("utf8"));
+}
+
+export async function readExtractableText(
+  filePath: string,
+): Promise<{ text: string } | { skip: "binary" | "too-large" }> {
+  const info = await stat(filePath);
+  if (info.size > MAX_EXTRACT_BYTES) {
+    return { skip: "too-large" };
+  }
+  const buffer = await readFile(filePath);
+  if (isBinaryBuffer(buffer)) {
+    return { skip: "binary" };
+  }
+  return { text: stripBom(buffer.toString("utf8")) };
 }
 
 export async function listDir(dir: string): Promise<string[]> {

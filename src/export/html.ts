@@ -60,6 +60,7 @@ export function renderAtlasHtml(source: ExportSource): string {
           <button class="chip" type="button" data-kind="external" aria-pressed="true">Externals</button>
           <button class="chip" type="button" data-protocol="http" aria-pressed="true">HTTP</button>
           <button class="chip" type="button" data-protocol="grpc" aria-pressed="true">gRPC</button>
+          <button class="chip" type="button" data-protocol="graphql" aria-pressed="true">GraphQL</button>
           <button class="chip" type="button" data-protocol="queue" aria-pressed="true">Queue</button>
           <button class="chip" type="button" data-protocol="db" aria-pressed="true">DB</button>
           <button class="chip" type="button" data-protocol="infra" aria-pressed="true">Infra</button>
@@ -86,6 +87,7 @@ export function renderAtlasHtml(source: ExportSource): string {
           <option value="all">All protocols</option>
           <option value="http">HTTP</option>
           <option value="grpc">gRPC</option>
+          <option value="graphql">GraphQL</option>
           <option value="queue">Queue</option>
           <option value="db">Datastore</option>
           <option value="infra">Infra</option>

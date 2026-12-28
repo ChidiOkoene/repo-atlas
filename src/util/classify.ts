@@ -6,6 +6,8 @@ const DATASTORE_IMAGE_HINTS: Array<{ pattern: RegExp; kind: DatastoreKind; name:
   { pattern: /mongo/i, kind: "mongodb", name: "mongodb" },
   { pattern: /redis/i, kind: "redis", name: "redis" },
   { pattern: /sqlite/i, kind: "sqlite", name: "sqlite" },
+  { pattern: /dynamodb/i, kind: "dynamodb", name: "dynamodb" },
+  { pattern: /mssql|sqlserver|sql-server/i, kind: "mssql", name: "mssql" },
 ];
 
 const QUEUE_IMAGE_HINTS: Array<{ pattern: RegExp; kind: QueueKind; name: string }> = [
@@ -45,6 +47,12 @@ export function classifyQueueName(name: string): QueueKind {
   }
   if (/kafka|topic/i.test(name)) {
     return "kafka";
+  }
+  if (/\bsns\b/i.test(name)) {
+    return "sns";
+  }
+  if (/pubsub/i.test(name)) {
+    return "pubsub";
   }
   return "unknown";
 }

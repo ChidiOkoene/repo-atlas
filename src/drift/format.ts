@@ -1,7 +1,15 @@
-import type { DriftEdgeRef, DriftNodeRef, DriftReport } from "../domain/types.js";
+import type { DriftEdgeRef, DriftEndpointRef, DriftNodeRef, DriftReport } from "../domain/types.js";
 
 export function formatDriftMarkdown(report: DriftReport): string {
   if (report.baseline) {
+    if (report.previousGraphUnreadable) {
+      return `# Architecture drift
+
+The previous \`atlas-graph.json\` was unreadable, so a fresh baseline was started from this ingest.
+
+Re-run \`repo-atlas ingest\` after architecture changes to populate this report, or compare two snapshots with \`repo-atlas drift <old-graph.json> <new-graph.json>\`.
+`;
+    }
     return `# Architecture drift
 
 Baseline established. No previous \`atlas-graph.json\` was present in this vault, so this ingest recorded the first architecture snapshot.
@@ -44,6 +52,10 @@ ${nodeSection("Removed external APIs", report.removedExternals)}
 
 ${edgeSection("Added edges", report.addedEdges)}
 ${edgeSection("Removed edges", report.removedEdges)}
+## Endpoints
+
+${endpointSection("Added endpoints", report.endpointsAdded)}
+${endpointSection("Removed endpoints", report.endpointsRemoved)}
 ## Blast-radius changes
 
 ${blastSection(report)}
@@ -52,7 +64,9 @@ ${blastSection(report)}
 
 export function formatDriftText(report: DriftReport): string {
   if (report.baseline) {
-    return "Baseline established: no previous graph snapshot.\n";
+    return report.previousGraphUnreadable
+      ? "Baseline established: previous graph snapshot was unreadable.\n"
+      : "Baseline established: no previous graph snapshot.\n";
   }
   const lines = [
     report.hasDrift ? "Architecture drift detected" : "No architecture drift detected",
@@ -67,6 +81,8 @@ export function formatDriftText(report: DriftReport): string {
     `Removed external APIs: ${report.summary.removedExternals}`,
     `Added edges: ${report.summary.addedEdges}`,
     `Removed edges: ${report.summary.removedEdges}`,
+    `Added endpoints: ${report.summary.endpointsAdded}`,
+    `Removed endpoints: ${report.summary.endpointsRemoved}`,
     `Blast-radius changes: ${report.summary.blastRadiusChanges}`,
   ];
   return `${lines.join("\n")}\n`;
@@ -85,6 +101,8 @@ function summaryBlock(report: DriftReport): string {
 - Removed external APIs: ${report.summary.removedExternals}
 - Added edges: ${report.summary.addedEdges}
 - Removed edges: ${report.summary.removedEdges}
+- Added endpoints: ${report.summary.endpointsAdded}
+- Removed endpoints: ${report.summary.endpointsRemoved}
 - Blast-radius changes: ${report.summary.blastRadiusChanges}
 - Drift detected: ${report.hasDrift ? "yes" : "no"}
 `;
@@ -106,6 +124,22 @@ function edgeSection(title: string, edges: DriftEdgeRef[]): string {
             const contract = edge.contract ? `, ${edge.contract}` : "";
             const evidence = edge.evidencePaths.length > 0 ? ` — ${edge.evidencePaths.join(", ")}` : "";
             return `- \`${edge.from}\` → \`${edge.to}\` (${edge.kind}${contract})${evidence}`;
+          })
+          .join("\n")
+      : "- None";
+  return `### ${title}
+
+${body}
+`;
+}
+
+function endpointSection(title: string, endpoints: DriftEndpointRef[]): string {
+  const body =
+    endpoints.length > 0
+      ? endpoints
+          .map((endpoint) => {
+            const contract = `${endpoint.method ?? endpoint.protocol} ${endpoint.path ?? endpoint.id}`.trim();
+            return `- \`${endpoint.serviceName}\`: ${contract} (\`${endpoint.id}\`)`;
           })
           .join("\n")
       : "- None";

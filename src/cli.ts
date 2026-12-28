@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatWarnings } from "./domain/warnings.js";
@@ -12,6 +13,10 @@ import { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
 import { buildGraph, isAtlasGraph } from "./graph/build.js";
 import { discoverRepos } from "./ingest/discover.js";
 import { ingestWorkspace } from "./ingest/pipeline.js";
+import { runMcpServer } from "./mcp/server.js";
+import { analyzePrImpact } from "./pr-impact/analyze.js";
+import { formatPrImpactMarkdown } from "./pr-impact/format.js";
+import { changedFilesFromGitRange, parseFilesFlag, readDiffFiles } from "./pr-impact/parse.js";
 import { isInside } from "./util/fs.js";
 import { writeVault } from "./vault/render.js";
 
@@ -44,6 +49,10 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return await runDrift(args.slice(1), io);
       case "export-html":
         return await runExportHtml(args.slice(1), io);
+      case "mcp":
+        return await runMcp(args.slice(1), io);
+      case "pr-impact":
+        return await runPrImpact(args.slice(1), io);
       default:
         io.stderr.write(`Unknown command: ${command}\n\n${helpText()}`);
         return 1;
@@ -88,7 +97,9 @@ async function runIngest(args: string[], io: CliIo): Promise<number> {
   io.stdout.write(
     `Wrote vault for ${graph.firm} to ${outAbs} (${graph.services.length} services, ${graph.edges.length} edges)\n`,
   );
-  if (drift.baseline) {
+  if (drift.baseline && drift.previousGraphUnreadable) {
+    io.stdout.write("Previous atlas-graph.json was unreadable; started a fresh drift baseline and wrote DRIFT.md\n");
+  } else if (drift.baseline) {
     io.stdout.write("Drift baseline established; wrote DRIFT.md\n");
   } else if (drift.hasDrift) {
     io.stdout.write("Architecture drift detected; wrote DRIFT.md\n");
@@ -161,7 +172,21 @@ async function runDrift(args: string[], io: CliIo): Promise<number> {
   }
 
   const report = diffGraphs(previous, next);
+  const outFlagPresent = args.includes("--out") || args.some((arg) => arg.startsWith("--out="));
   const out = flagValue(args, "--out");
+  if (outFlagPresent && (!out || out.startsWith("-"))) {
+    io.stderr.write("Missing path for --out. Usage: repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]\n");
+    return 1;
+  }
+  if (out) {
+    const outAbs = path.resolve(out);
+    const oldAbs = path.resolve(oldPath);
+    const newAbs = path.resolve(newPath);
+    if (outAbs === oldAbs || outAbs === newAbs) {
+      io.stderr.write("Refusing to write --out onto an input graph path.\n");
+      return 1;
+    }
+  }
   if (args.includes("--json")) {
     io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else if (!out) {
@@ -216,6 +241,264 @@ async function isPreviousHtmlExport(outPath: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function runMcp(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(helpText());
+    return 0;
+  }
+
+  const graphFlag = flagValue(args, "--graph");
+  const vaultFlag = flagValue(args, "--vault");
+  if ((graphFlag && vaultFlag) || (!graphFlag && !vaultFlag)) {
+    io.stderr.write("Usage: repo-atlas mcp --graph <atlas-graph.json> | --vault <vault-dir>\n");
+    return 1;
+  }
+
+  const graphPath = graphFlag
+    ? path.resolve(graphFlag)
+    : path.resolve(vaultFlag ?? "", "atlas-graph.json");
+
+  let graph;
+  try {
+    graph = await loadAtlasGraphFile(graphPath, "mcp");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`${message}\n`);
+    return 1;
+  }
+
+  await runMcpServer(graph, {
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+  });
+  return 0;
+}
+
+async function runPrImpact(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(helpText());
+    return 0;
+  }
+
+  const unknown = unknownPrImpactFlag(args);
+  if (unknown) {
+    io.stderr.write(`Unknown flag: ${unknown}\n${prImpactUsage()}`);
+    return 1;
+  }
+
+  const filesFlags = requiredFlagValues(args, "--files");
+  if (filesFlags.error) {
+    io.stderr.write(`${filesFlags.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const diffFlag = requiredFlagValue(args, "--diff");
+  if (diffFlag.error) {
+    io.stderr.write(`${diffFlag.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const gitRange = requiredFlagValue(args, "--git-range");
+  if (gitRange.error) {
+    io.stderr.write(`${gitRange.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const repoRootFlag = requiredFlagValue(args, "--repo-root");
+  if (repoRootFlag.error) {
+    io.stderr.write(`${repoRootFlag.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const outFlag = requiredFlagValue(args, "--out");
+  if (outFlag.error) {
+    io.stderr.write(`${outFlag.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+
+  const positional = positionalArgs(args);
+  const graphPath = positional[0];
+  if (!graphPath) {
+    io.stderr.write(prImpactUsage());
+    return 1;
+  }
+
+  if (filesFlags.values.length === 0 && !diffFlag.value && !gitRange.value) {
+    io.stderr.write(prImpactUsage());
+    return 1;
+  }
+  if (args.includes("--json") && args.includes("--markdown")) {
+    io.stderr.write("Pass only one of --json or --markdown\n");
+    return 1;
+  }
+
+  const graphAbs = path.resolve(graphPath);
+  let graph;
+  try {
+    graph = await loadAtlasGraphFile(graphAbs, "pr-impact");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`${message}\n`);
+    return 1;
+  }
+
+  const changed = new Set<string>();
+  try {
+    for (const file of parseFilesFlag(filesFlags.values)) {
+      changed.add(file);
+    }
+    if (diffFlag.value) {
+      for (const file of await readDiffFiles(diffFlag.value === "-" ? "-" : path.resolve(diffFlag.value))) {
+        changed.add(file);
+      }
+    }
+    if (gitRange.value) {
+      const repoRoot = path.resolve(repoRootFlag.value ?? process.cwd());
+      for (const file of changedFilesFromGitRange(gitRange.value, repoRoot)) {
+        changed.add(file);
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`${message}\n`);
+    return 1;
+  }
+
+  if (changed.size === 0) {
+    io.stderr.write("No changed files found for pr-impact\n");
+    return 1;
+  }
+
+  const report = analyzePrImpact(graph, [...changed], graphAbs);
+  if (report.unmatchedFiles.length > 0) {
+    io.stderr.write(`Warning: unmatched files: ${report.unmatchedFiles.join(", ")}\n`);
+  }
+
+  const rendered = args.includes("--json")
+    ? `${JSON.stringify(report, null, 2)}\n`
+    : formatPrImpactMarkdown(report);
+
+  if (outFlag.value) {
+    const outAbs = path.resolve(outFlag.value);
+    if (sameFile(graphAbs, outAbs)) {
+      io.stderr.write("Refusing to overwrite the input graph file with --out\n");
+      return 1;
+    }
+    if (diffFlag.value && diffFlag.value !== "-" && sameFile(path.resolve(diffFlag.value), outAbs)) {
+      io.stderr.write("Refusing to overwrite the --diff file with --out\n");
+      return 1;
+    }
+    await writeFile(outAbs, rendered, "utf8");
+  }
+  io.stdout.write(rendered);
+  return 0;
+}
+
+function sameFile(left: string, right: string): boolean {
+  const leftAbs = path.resolve(left);
+  const rightAbs = path.resolve(right);
+  if (leftAbs === rightAbs) {
+    return true;
+  }
+  try {
+    if (realpathSync(leftAbs) === realpathSync(rightAbs)) {
+      return true;
+    }
+  } catch {
+    // One of the paths may not exist yet; fall through to inode comparison.
+  }
+  try {
+    const leftStat = statSync(leftAbs);
+    const rightStat = statSync(rightAbs);
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
+  } catch {
+    return false;
+  }
+}
+
+const PR_IMPACT_VALUE_FLAGS = new Set(["--files", "--diff", "--git-range", "--repo-root", "--out"]);
+const PR_IMPACT_BOOLEAN_FLAGS = new Set(["--json", "--markdown", "--help", "-h"]);
+
+function unknownPrImpactFlag(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (!arg.startsWith("-") || arg === "-") {
+      continue;
+    }
+    const flag = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (PR_IMPACT_BOOLEAN_FLAGS.has(flag) || PR_IMPACT_VALUE_FLAGS.has(flag)) {
+      if (PR_IMPACT_VALUE_FLAGS.has(flag) && !arg.includes("=")) {
+        i += 1;
+      }
+      continue;
+    }
+    return flag;
+  }
+  return undefined;
+}
+
+function requiredFlagValue(args: string[], flag: string): { value?: string; error?: string } {
+  let seen = false;
+  let value: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg.startsWith(`${flag}=`)) {
+      seen = true;
+      value = arg.slice(flag.length + 1);
+      continue;
+    }
+    if (arg === flag) {
+      seen = true;
+      const next = args[i + 1];
+      if (isMissingFlagValue(flag, next)) {
+        return { error: `Missing value for ${flag}` };
+      }
+      value = next;
+      i += 1;
+    }
+  }
+  if (seen && (!value || value.length === 0)) {
+    return { error: `Missing value for ${flag}` };
+  }
+  return value ? { value } : {};
+}
+
+function isMissingFlagValue(flag: string, next: string | undefined): boolean {
+  if (!next) {
+    return true;
+  }
+  // `--diff -` reads a unified diff from stdin; `-` is a value, not a flag.
+  if (flag === "--diff" && next === "-") {
+    return false;
+  }
+  return next.startsWith("-");
+}
+
+function requiredFlagValues(args: string[], flag: string): { values: string[]; error?: string } {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg.startsWith(`${flag}=`)) {
+      const value = arg.slice(flag.length + 1);
+      if (!value) {
+        return { values, error: `Missing value for ${flag}` };
+      }
+      values.push(value);
+      continue;
+    }
+    if (arg === flag) {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        return { values, error: `Missing value for ${flag}` };
+      }
+      values.push(next);
+      i += 1;
+    }
+  }
+  return { values };
+}
+
+function prImpactUsage(): string {
+  return "Usage: repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]\n";
 }
 
 function parseExportHtmlArgs(args: string[]):
@@ -307,6 +590,22 @@ function flagValue(args: string[], flag: string): string | undefined {
   return args[index + 1];
 }
 
+function flagValues(args: string[], flag: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg.startsWith(`${flag}=`)) {
+      values.push(arg.slice(flag.length + 1));
+      continue;
+    }
+    if (arg === flag && args[i + 1] && !(args[i + 1] ?? "").startsWith("-")) {
+      values.push(args[i + 1] ?? "");
+      i += 1;
+    }
+  }
+  return values;
+}
+
 function positionalArgs(args: string[]): string[] {
   const positional: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -330,6 +629,9 @@ Usage:
   repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
   repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
   repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.json>]
+  repo-atlas mcp --graph <atlas-graph.json>
+  repo-atlas mcp --vault <vault-dir>
+  repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
   repo-atlas --help
 `;
 }

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import type { AtlasGraph } from "../src/domain/types.js";
 import { serializeForHtml } from "../src/export/serialize.js";
-import { ingestFixture } from "./helpers.js";
+import { ingestFixture, ingestWorkspaceFixture, repoRoot } from "./helpers.js";
 
 function captureIo(): {
   stdout: string;
@@ -284,5 +284,30 @@ describe("export-html", () => {
     };
     expect(payload.serviceDocs["service:orders"]?.readme).toContain("# orders");
     expect(payload.serviceDocs["service:orders"]?.firstWeekGuide).toBeNull();
+  });
+
+  it("embeds GraphQL and gRPC contracts and explorer filters from cedar-relay", async () => {
+    const { vaultDir, graph } = await ingestWorkspaceFixture(path.join(repoRoot, "examples", "cedar-relay"));
+    const outFile = path.join(await mkdtemp(path.join(os.tmpdir(), "repo-atlas-cedar-html-")), "atlas.html");
+    const io = captureIo();
+    const code = await runCli(["node", "repo-atlas", "export-html", vaultDir, "--out", outFile], io.io);
+    expect(code).toBe(0);
+
+    const html = await readFile(outFile, "utf8");
+    expect(html).toContain('data-protocol="grpc"');
+    expect(html).toContain('data-protocol="graphql"');
+    expect(html).toContain('<option value="grpc">gRPC</option>');
+    expect(html).toContain('<option value="graphql">GraphQL</option>');
+    expect(html).toContain("Math.max(0.2, Math.min(1.45, fit))");
+    assertNoExternalAssets(html);
+
+    const payload = extractPayload(html) as { graph: AtlasGraph };
+    expect(payload.graph.services.some((service) =>
+      service.endpoints.some((endpoint) => endpoint.protocol === "grpc" && endpoint.path === "CatalogService/GetItem"),
+    )).toBe(true);
+    expect(payload.graph.services.some((service) =>
+      service.endpoints.some((endpoint) => endpoint.protocol === "graphql" && endpoint.path === "featured"),
+    )).toBe(true);
+    expect(graph.edges.some((edge) => edge.kind === "grpc")).toBe(true);
   });
 });

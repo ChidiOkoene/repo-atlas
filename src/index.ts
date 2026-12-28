@@ -21,3 +21,14 @@ export { renderAtlasHtml, writeAtlasHtml } from "./export/html.js";
 export { loadExportSource } from "./export/load.js";
 export { serializeForHtml } from "./export/serialize.js";
 export { runCli } from "./cli.js";
+export {
+  getBlastRadiusQuery,
+  getServiceOverview,
+  getSharedContracts,
+  listServices,
+  searchArchitecture,
+  tracePath,
+} from "./graph/query.js";
+export { runMcpServer } from "./mcp/server.js";
+export { analyzePrImpact } from "./pr-impact/analyze.js";
+export { formatPrImpactMarkdown } from "./pr-impact/format.js";

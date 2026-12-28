@@ -17,7 +17,7 @@ export const EXPLORER_JS = `
     tab: "graph",
     query: "",
     kinds: { service: true, datastore: true, queue: true, external: true },
-    protocols: { http: true, grpc: true, queue: true, db: true, infra: true },
+    protocols: { http: true, grpc: true, graphql: true, queue: true, db: true, infra: true },
     selectedId: null,
     panX: 40,
     panY: 40,
@@ -63,11 +63,42 @@ export const EXPLORER_JS = `
   }
 
   function protocolOf(edge) {
-    if (edge.kind === "http") return "http";
     if (edge.kind === "grpc") return "grpc";
+    if (edge.kind === "http") return isGraphqlEdge(edge) ? "graphql" : "http";
     if (edge.kind === "queue-publish" || edge.kind === "queue-subscribe") return "queue";
     if (edge.kind === "db-access") return "db";
     return "infra";
+  }
+
+  function isGraphqlEdge(edge) {
+    var contract = String(edge.contract || "").toLowerCase();
+    if (contract.indexOf("graphql") !== -1) return true;
+    if (/^(query|mutation|subscription)\\b/.test(contract)) return true;
+    var target = nodeById[edge.to];
+    if (!target || target.kind !== "service") return false;
+    return (target.raw.endpoints || []).some(function (endpoint) {
+      if (endpoint.protocol !== "graphql") return false;
+      var path = String(endpoint.path || "").toLowerCase();
+      return path.length > 0 && contract.indexOf(path) !== -1;
+    });
+  }
+
+  function protocolLabel(protocol) {
+    if (protocol === "http") return "HTTP";
+    if (protocol === "grpc") return "gRPC";
+    if (protocol === "graphql") return "GraphQL";
+    if (protocol === "queue") return "Queue";
+    if (protocol === "db") return "DB";
+    if (protocol === "infra") return "Infra";
+    return protocol || "";
+  }
+
+  function formatEndpoint(endpoint) {
+    if (endpoint.protocol === "grpc") return "gRPC " + (endpoint.path || endpoint.operationId || endpoint.id);
+    if (endpoint.protocol === "graphql") {
+      return ("GraphQL " + (endpoint.method || "QUERY") + " " + (endpoint.path || endpoint.id)).trim();
+    }
+    return ((endpoint.method || endpoint.protocol || "HTTP") + " " + (endpoint.path || endpoint.id)).trim();
   }
 
   function el(tag, attrs, children) {
@@ -181,13 +212,17 @@ export const EXPLORER_JS = `
       });
       tallest = Math.max(tallest, columns[key].length);
     });
+    var wrap = 8;
+    var bandHeight = tallest * (NODE_H + 36);
     for (var rank = 0; rank <= maxRank; rank += 1) {
       var group = columns[rank] || [];
       var colOffset = Math.max(0, (tallest - group.length) * (NODE_H + 36) / 2);
+      var band = Math.floor(rank / wrap);
+      var col = rank % wrap;
       group.forEach(function (node, index) {
         positions[node.id] = {
-          x: 24 + rank * (NODE_W + 64),
-          y: 24 + colOffset + index * (NODE_H + 36)
+          x: 24 + col * (NODE_W + 64),
+          y: 24 + band * bandHeight + colOffset + index * (NODE_H + 36)
         };
       });
     }
@@ -249,7 +284,7 @@ export const EXPLORER_JS = `
     var scaleX = (width - pad * 2) / Math.max(maxX + 24, 1);
     var scaleY = (height - pad * 2) / Math.max(maxY + 24, 1);
     var fit = Math.min(scaleX, scaleY);
-    state.scale = Math.max(0.72, Math.min(1.45, fit));
+    state.scale = Math.max(0.2, Math.min(1.45, fit));
     state.panX = Math.max(pad, (width - (maxX + 24) * state.scale) / 2);
     state.panY = Math.max(pad, (height - (maxY + 24) * state.scale) / 2);
     state.needsFit = false;
@@ -410,7 +445,7 @@ export const EXPLORER_JS = `
           y: String(midY - 8),
           "text-anchor": "middle"
         });
-        var protocols = edge.protocols && edge.protocols.length ? edge.protocols.join("/") : edge.protocol;
+        var protocols = (edge.protocols && edge.protocols.length ? edge.protocols : [edge.protocol]).map(protocolLabel).join("/");
         label.textContent = edge.count > 1 ? protocols + " ×" + edge.count : protocols;
         root.appendChild(label);
       }
@@ -505,9 +540,7 @@ export const EXPLORER_JS = `
     var contracts = el("section");
     contracts.appendChild(el("h2", { text: "Contracts" }));
     contracts.appendChild(el("p", { className: "muted", text: "Exposed" }));
-    appendList(contracts, (selected.raw.endpoints || []).map(function (endpoint) {
-      return (endpoint.method || endpoint.protocol) + " " + (endpoint.path || endpoint.id);
-    }), "None extracted");
+    appendList(contracts, (selected.raw.endpoints || []).map(formatEndpoint), "None extracted");
     contracts.appendChild(el("p", { className: "muted", text: "Consumed" }));
     appendList(contracts, blast ? blast.consumed : [], "None extracted");
     pane.appendChild(contracts);
@@ -624,7 +657,7 @@ export const EXPLORER_JS = `
           service: service.name,
           direction: "exposes",
           protocol: endpoint.protocol || "http",
-          contract: (endpoint.method || endpoint.protocol || "") + " " + (endpoint.path || endpoint.id),
+          contract: formatEndpoint(endpoint),
           evidence: (endpoint.evidence || []).map(function (item) { return item.file + ":" + item.line; }).join(", ")
         });
       });
@@ -635,7 +668,7 @@ export const EXPLORER_JS = `
         service: (nodeById[edge.from] ? nodeById[edge.from].name : edge.from) + " → " + (nodeById[edge.to] ? nodeById[edge.to].name : edge.to),
         direction: edge.kind,
         protocol: protocolOf(edge),
-        contract: edge.contract || edge.kind,
+        contract: edge.contract || protocolLabel(protocolOf(edge)),
         evidence: (edge.evidence || []).map(function (item) { return item.file + ":" + item.line; }).join(", ")
       });
     });
@@ -669,7 +702,7 @@ export const EXPLORER_JS = `
     var tbody = el("tbody");
     rows.forEach(function (row) {
       var tr = el("tr");
-      [row.service, row.direction, row.protocol, row.contract, row.evidence || "—"].forEach(function (value) {
+      [row.service, row.direction === "exposes" ? "exposes" : protocolLabel(protocolOf({ kind: row.direction })), protocolLabel(row.protocol), row.contract, row.evidence || "—"].forEach(function (value) {
         tr.appendChild(el("td", { text: value }));
       });
       tbody.appendChild(tr);
@@ -736,7 +769,7 @@ export const EXPLORER_JS = `
     svg.addEventListener("wheel", function (event) {
       event.preventDefault();
       var next = state.scale * (event.deltaY < 0 ? 1.08 : 0.92);
-      state.scale = Math.max(0.35, Math.min(2.8, next));
+      state.scale = Math.max(0.2, Math.min(2.8, next));
       renderGraph();
     }, { passive: false });
     svg.addEventListener("click", function () {

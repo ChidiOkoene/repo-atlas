@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package cedar.catalog;
+
+// Fictional catalog RPCs for the Cedar Relay fixture.
+service CatalogService {
+  rpc GetItem (GetItemRequest) returns (GetItemResponse);
+  rpc WatchItems (WatchItemsRequest) returns (stream ItemEvent);
+  rpc UploadItems (stream ItemChunk)
+      returns (UploadItemsResponse);
+}
+
+message GetItemRequest {
+  string id = 1;
+}
+
+message GetItemResponse {
+  string id = 1;
+  string title = 2;
+}
+
+message WatchItemsRequest {
+  string cursor = 1;
+}
+
+message ItemEvent {
+  string id = 1;
+}
+
+message ItemChunk {
+  bytes payload = 1;
+}
+
+message UploadItemsResponse {
+  int32 accepted = 1;
+}

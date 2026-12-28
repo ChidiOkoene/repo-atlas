@@ -1,6 +1,9 @@
 import path from "node:path";
 import type { Endpoint, IngestInventory, InfraNodeHint, RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
+import { extractGraphqlContracts } from "../extractors/graphql.js";
+import { extractGrpcClientCalls, extractProtobufContracts, type ProtoServiceRef } from "../extractors/protobuf.js";
+import { extractTerraform } from "../extractors/terraform.js";
 import { appendAll } from "../util/append.js";
 import { pathExists } from "../util/fs.js";
 import { findComposeFiles, parseComposeFile } from "./compose.js";
@@ -62,6 +65,17 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
 
   const endpoints: Endpoint[] = [];
   const calls: RawCall[] = [];
+  const protoServices: ProtoServiceRef[] = [];
+
+  try {
+    const terraform = await extractTerraform(workspace, repos);
+    appendAll(warnings, terraform.warnings);
+    mergeHints(hints, terraform.hints);
+    appendAll(dependsOn, terraform.dependsOn);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    warnings.push(warning("terraform-parse", `Failed to parse Terraform files: ${message}`));
+  }
 
   for (const repo of repos) {
     try {
@@ -71,6 +85,13 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
         appendAll(endpoints, parsed.endpoints);
         appendAll(warnings, parsed.warnings);
       }
+      const protobuf = await extractProtobufContracts(workspace, repo.id, repo.absPath);
+      appendAll(endpoints, protobuf.endpoints);
+      appendAll(protoServices, protobuf.services);
+      appendAll(warnings, protobuf.warnings);
+      const graphql = await extractGraphqlContracts(workspace, repo.id, repo.absPath);
+      appendAll(endpoints, graphql.endpoints);
+      appendAll(warnings, graphql.warnings);
       const env = envByService[repo.id] ?? envByService[path.basename(repo.relPath)] ?? envByService[repo.name] ?? {};
       const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env);
       appendAll(calls, extracted.calls);
@@ -78,6 +99,17 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("repo-ingest", `Failed to ingest repository: ${message}`, repo.relPath));
+    }
+  }
+
+  for (const repo of repos) {
+    try {
+      const grpcClients = await extractGrpcClientCalls(workspace, repo.id, repo.absPath, protoServices, repos);
+      appendAll(calls, grpcClients.calls);
+      appendAll(warnings, grpcClients.warnings);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("grpc-client", `Failed to scan gRPC clients: ${message}`, repo.relPath));
     }
   }
 
