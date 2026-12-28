@@ -1,8 +1,6 @@
 <div align="center">
 
-# RepoAtlas
-
-**One living atlas for every microservice your firm ships.**
+![RepoAtlas — One living atlas for every microservice your firm ships](docs/assets/banner.png)
 
 RepoAtlas syncs a multi-repo workspace, recovers how services actually talk to each other, and writes a portable architecture vault: Markdown, diagrams, a queryable graph, and an offline HTML explorer.
 
