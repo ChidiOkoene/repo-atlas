@@ -15,6 +15,11 @@ RepoAtlas syncs a multi-repo workspace, recovers how services actually talk to e
 
 *Harbor Market is a fictional fixture in this repository. The screenshot is a real `export-html` render from the current CLI.*
 
+## Watch RepoAtlas in Action
+
+- **[90-second quick demo](https://youtu.be/SF3_iPOV2h0)** — End-to-end tour of multi-repo ingest, generated vault docs, offline HTML Atlas Explorer, drift detection, PR blast radius, and MCP.
+- **[7-minute walkthrough](https://youtu.be/20H6DTn1QOk)** — Deep dive covering `repo-atlas.yaml` multi-repo sync, `ARD.md`/`CONTRACTS.md`/`FIRST-WEEK-GUIDE.md`, Explorer blast-radius tracing, Protobuf/gRPC/GraphQL/Terraform extractors, `DRIFT.md`, the reusable GitHub Action, and coding-agent MCP integration.
+
 ## Why RepoAtlas
 
 Single-repo wikis describe one service at a time. Hosted internal developer portals usually want agents, accounts, and a control plane. RepoAtlas sits in between: point it at a folder of repositories and infrastructure configs, and it compiles one firm-wide atlas you can open in Git, Obsidian, a browser, CI, or a coding agent.
