@@ -64,7 +64,7 @@ node dist/cli.js drift ./old.json ./new.json --json
 node dist/cli.js drift ./old.json ./new.json --out ./DRIFT.md --fail-on-drift
 ```
 
-Re-running `ingest` into an existing vault loads the previous `atlas-graph.json`, writes `DRIFT.md`, and links that report from the vault `README.md` and `ARD.md`. The first ingest records a baseline.
+Re-running `ingest` into an existing vault loads the previous `atlas-graph.json`, writes `DRIFT.md`, and links that report from the vault `README.md` and `ARD.md`. The first ingest records a baseline. If the previous graph file exists but cannot be parsed, ingest warns and starts a fresh baseline. `drift --out` requires a path and will not overwrite either input graph.
 
 Optional flags:
 
