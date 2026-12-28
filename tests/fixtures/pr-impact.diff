@@ -1,0 +1,26 @@
+diff --git a/orders/openapi.yaml b/orders/openapi.yaml
+index 1111111..2222222 100644
+--- a/orders/openapi.yaml
++++ b/orders/openapi.yaml
+@@ -1,3 +1,4 @@
+ openapi: 3.0.3
+ info:
+   title: Harbor Orders
++  description: contract change
+diff --git a/orders/app/main.py b/orders/app/main.py
+index 3333333..4444444 100644
+--- a/orders/app/main.py
++++ b/orders/app/main.py
+@@ -16,6 +16,7 @@ producer = OrderProducer()
+ @app.post("/v1/orders")
+ async def create_order(payload: dict) -> dict:
+     producer.send({"topic": "order.created", "order": payload})
++    payload["source"] = "pr"
+     return {"id": "ord_123", "status": "created"}
+diff --git a/README.md b/README.md
+index 5555555..6666666 100644
+--- a/README.md
++++ b/README.md
+@@ -1,2 +1,3 @@
+ # Harbor Market
++note

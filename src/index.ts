@@ -18,3 +18,14 @@ export { diffGraphs, baselineDriftReport } from "./drift/diff.js";
 export { formatDriftMarkdown, formatDriftText } from "./drift/format.js";
 export { writeVault } from "./vault/render.js";
 export { runCli } from "./cli.js";
+export {
+  getBlastRadiusQuery,
+  getServiceOverview,
+  getSharedContracts,
+  listServices,
+  searchArchitecture,
+  tracePath,
+} from "./graph/query.js";
+export { runMcpServer } from "./mcp/server.js";
+export { analyzePrImpact } from "./pr-impact/analyze.js";
+export { formatPrImpactMarkdown } from "./pr-impact/format.js";

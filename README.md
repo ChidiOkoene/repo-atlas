@@ -7,7 +7,7 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1** plus **Milestone 2a**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, and reports architecture drift between graph snapshots.
+This repository currently implements **Milestone 1**, **Milestone 2a**, and **Milestone 2b**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, and maps a PR diff onto downstream blast radius.
 
 ## Current status
 
@@ -19,14 +19,15 @@ Implemented now:
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
-- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, and `repo-atlas drift`
+- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas mcp`, and `repo-atlas pr-impact`
 - Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
+- Read-only stdio MCP server with tools for listing services, service overviews, blast radius, path tracing, shared contracts, and architecture search
+- PR-diff blast-radius analysis from `--files`, a unified diff, or a git range, with Markdown or JSON output
+- GitHub Actions CI on Node 20 and 22
 - Fictional Harbor Market fixture under `examples/harbor-market` and automated tests
 
 Not implemented yet (planned for later milestones):
 
-- MCP server / agent runtime (the CLI writes structured JSON that a later MCP adapter can serve)
-- PR blast-radius from a Git diff or GitHub check
 - Deep Terraform, protobuf, and gRPC extraction
 - Runtime tracing, service execution, or production telemetry
 - Auth, multi-tenant hosting, or a web UI
@@ -65,6 +66,34 @@ node dist/cli.js drift ./old.json ./new.json --out ./DRIFT.md --fail-on-drift
 ```
 
 Re-running `ingest` into an existing vault loads the previous `atlas-graph.json`, writes `DRIFT.md`, and links that report from the vault `README.md` and `ARD.md`. The first ingest records a baseline.
+
+Start the read-only MCP server for a coding agent:
+
+```bash
+node dist/cli.js mcp --graph ./vault/atlas-graph.json
+node dist/cli.js mcp --vault ./vault
+```
+
+Example MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "repo-atlas": {
+      "command": "node",
+      "args": ["/absolute/path/to/repo-atlas/dist/cli.js", "mcp", "--vault", "/absolute/path/to/vault"]
+    }
+  }
+}
+```
+
+Map a pull request onto downstream impact:
+
+```bash
+node dist/cli.js pr-impact ./vault/atlas-graph.json --files orders/openapi.yaml,orders/app/main.py
+node dist/cli.js pr-impact ./vault/atlas-graph.json --diff ./pr.diff --json
+node dist/cli.js pr-impact ./vault/atlas-graph.json --git-range origin/main..HEAD --repo-root . --out ./pr-impact.md
+```
 
 Optional flags:
 
@@ -118,7 +147,7 @@ Each child directory with a recognized manifest is treated as a service reposito
 - `payments` — charges, Postgres, Redis, `payment.completed`, external HTTP API
 - `notifications` — Kafka worker
 
-It exists only to exercise ingest, vault generation, blast radius, and drift detection. It is not a production system.
+It exists only to exercise ingest, vault generation, blast radius, drift detection, MCP queries, and PR impact analysis. It is not a production system.
 
 ## Architecture
 
