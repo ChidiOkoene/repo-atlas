@@ -7,6 +7,7 @@ const DATASTORE_IMAGE_HINTS: Array<{ pattern: RegExp; kind: DatastoreKind; name:
   { pattern: /redis/i, kind: "redis", name: "redis" },
   { pattern: /sqlite/i, kind: "sqlite", name: "sqlite" },
   { pattern: /dynamodb/i, kind: "dynamodb", name: "dynamodb" },
+  { pattern: /mssql|sqlserver|sql-server/i, kind: "mssql", name: "mssql" },
 ];
 
 const QUEUE_IMAGE_HINTS: Array<{ pattern: RegExp; kind: QueueKind; name: string }> = [

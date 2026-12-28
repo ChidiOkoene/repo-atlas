@@ -4,7 +4,7 @@ import { slug, topicSlug } from "../domain/ids.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { appendAll } from "../util/append.js";
 import { LineIndex, readExtractableText, relativePosix, walkFiles } from "../util/fs.js";
-import { evidenceAt, findMatchingBrace, maskComments, readIdent, skipWs } from "./text.js";
+import { evidenceAt, findMatchingBrace, maskTerraform, readIdent, skipWs } from "./text.js";
 
 export interface TerraformParseResult {
   hints: InfraNodeHint[];
@@ -38,7 +38,7 @@ const RESOURCE_CLASSES: Record<string, ResourceClass> = {
   google_cloud_run_v2_service: { role: "service" },
   azurerm_postgresql_flexible_server: { role: "datastore", datastoreKind: "postgres" },
   azurerm_mysql_flexible_server: { role: "datastore", datastoreKind: "mysql" },
-  azurerm_mssql_server: { role: "datastore", datastoreKind: "unknown" },
+  azurerm_mssql_server: { role: "datastore", datastoreKind: "mssql" },
   azurerm_cosmosdb_account: { role: "datastore", datastoreKind: "mongodb" },
   azurerm_redis_cache: { role: "datastore", datastoreKind: "redis" },
   azurerm_servicebus_queue: { role: "queue", queueKind: "unknown" },
@@ -66,7 +66,7 @@ export function parseTerraformText(
     return { hints, dependsOn, warnings };
   }
 
-  const masked = maskComments(text, "hcl");
+  const masked = maskTerraform(text);
   const lines = new LineIndex(text);
   const seen = new Set<string>();
   let i = 0;
@@ -250,6 +250,9 @@ function resourceDisplayName(type: string, tfName: string, body: string): string
     readAttr(body, "bucket") ??
     readAttr(body, "function_name") ??
     readAttr(body, "identifier") ??
+    readAttr(body, "cluster_identifier") ??
+    readAttr(body, "cluster_id") ??
+    readAttr(body, "cluster_name") ??
     readTag(body, "Name");
   return named && named.length > 0 ? named : `${type}-${tfName}`;
 }
@@ -275,6 +278,9 @@ function refineDatastoreKind(fallback: DatastoreKind, body: string): DatastoreKi
   }
   if (engine.includes("redis")) {
     return "redis";
+  }
+  if (engine.includes("sqlserver") || engine.includes("mssql")) {
+    return "mssql";
   }
   return fallback;
 }

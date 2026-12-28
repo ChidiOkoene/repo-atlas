@@ -66,6 +66,24 @@ service CatalogService {
     expect(parsed.warnings.some((item) => item.code === "protobuf-duplicate")).toBe(true);
   });
 
+  it("warns on duplicate RPCs even when the first declaration omits a semicolon", () => {
+    const parsed = parseProtoText(
+      `service CatalogService {\n  rpc GetItem (A) returns (B)\n  rpc GetItem (A) returns (B);\n}\n`,
+      "catalog.proto",
+      "catalog",
+    );
+    expect(parsed.endpoints).toHaveLength(1);
+    expect(parsed.warnings.some((item) => item.code === "protobuf-duplicate")).toBe(true);
+
+    const withOptions = parseProtoText(
+      `service CatalogService {\n  rpc GetItem (A) returns (B) {}\n  rpc GetItem (A) returns (B);\n}\n`,
+      "catalog.proto",
+      "catalog",
+    );
+    expect(withOptions.endpoints).toHaveLength(1);
+    expect(withOptions.warnings.some((item) => item.code === "protobuf-duplicate")).toBe(true);
+  });
+
   it("warns on empty, malformed, and unclosed protobuf files", () => {
     expect(parseProtoText("", "empty.proto", "catalog").endpoints).toHaveLength(0);
     const malformed = parseProtoText("service CatalogService\n  rpc GetItem (A) returns (B);\n", "bad.proto", "catalog");
@@ -128,6 +146,28 @@ type Subscription {
     const malformed = parseGraphqlText("type Query\n  item: Item\n", "bad.graphql", "catalog");
     expect(malformed.endpoints).toHaveLength(0);
     expect(malformed.warnings.length).toBeGreaterThan(0);
+  });
+
+  it("ignores block-string descriptions, quoted strings, and field directives", () => {
+    const parsed = parseGraphqlText(
+      `"""
+type Query { fakeDoc: String }
+"""
+type Query {
+  """
+  type Mutation { z: Int }
+  """
+  item: Item @auth @deprecated(reason: "old")
+  "type Query { quoted: String }"
+  real: String
+}
+`,
+      "catalog.graphql",
+      "catalog",
+    );
+    expect(parsed.endpoints.map((endpoint) => endpoint.path)).toEqual(["item", "real"]);
+    expect(parsed.endpoints.some((endpoint) => endpoint.path === "fakeDoc" || endpoint.path === "z")).toBe(false);
+    expect(parsed.endpoints.some((endpoint) => endpoint.path === "auth" || endpoint.path === "deprecated")).toBe(false);
   });
 });
 
@@ -196,6 +236,73 @@ resource "kubernetes_deployment" "catalog" {}
     expect(parseTerraformText("", "empty.tf", undefined, repos).hints).toHaveLength(0);
     const malformed = parseTerraformText(`resource "aws_db_instance" "x" {\n  engine = "postgres"\n`, "open.tf", undefined, repos);
     expect(malformed.warnings.some((item) => item.message.includes("Unclosed"))).toBe(true);
+  });
+
+  it("ignores heredocs outside resource blocks and reads cluster name attributes", () => {
+    const parsed = parseTerraformText(
+      `locals {
+  script = <<EOF
+resource "aws_sqs_queue" "fake" {
+  name = "fake-from-heredoc"
+}
+EOF
+  indented = <<-EOT
+    resource "aws_sns_topic" "alsofake" {
+      name = "fake-indented"
+    }
+  EOT
+}
+
+output "doc" {
+  value = <<DOC
+resource "aws_db_instance" "ghost" {
+  identifier = "ghost-db"
+}
+DOC
+}
+
+module "docs" {
+  source = "./docs"
+  script = <<SCRIPT
+resource "aws_sqs_queue" "modulefake" {
+  name = "fake-from-module"
+}
+SCRIPT
+}
+
+resource "aws_rds_cluster" "orders" {
+  cluster_identifier = "orders-aurora"
+  engine             = "aurora-postgresql"
+}
+
+resource "aws_elasticache_cluster" "cache" {
+  cluster_id = "catalog-cache"
+}
+
+resource "aws_msk_cluster" "events" {
+  cluster_name = "events-msk"
+}
+
+resource "azurerm_mssql_server" "sql" {
+  name = "azure-sql"
+}
+
+resource "aws_db_instance" "legacy" {
+  identifier = "legacy-sql"
+  engine     = "sqlserver-ex"
+}
+`,
+      "infra/main.tf",
+      undefined,
+      repos,
+    );
+    expect(parsed.hints.some((hint) => hint.name === "fake-from-heredoc" || hint.name === "fake-indented")).toBe(false);
+    expect(parsed.hints.some((hint) => hint.name === "ghost-db" || hint.name === "fake-from-module")).toBe(false);
+    expect(parsed.hints.some((hint) => hint.name === "orders-aurora" && hint.datastoreKind === "postgres")).toBe(true);
+    expect(parsed.hints.some((hint) => hint.name === "catalog-cache" && hint.datastoreKind === "redis")).toBe(true);
+    expect(parsed.hints.some((hint) => hint.name === "events-msk" && hint.queueKind === "kafka")).toBe(true);
+    expect(parsed.hints.some((hint) => hint.name === "azure-sql" && hint.datastoreKind === "mssql")).toBe(true);
+    expect(parsed.hints.some((hint) => hint.name === "legacy-sql" && hint.datastoreKind === "mssql")).toBe(true);
   });
 });
 
@@ -298,5 +405,32 @@ describe("Cedar Relay ingest", () => {
     expect(
       graph.edges.some((edge) => edge.from === "service:billing" && edge.to === "service:catalog" && edge.kind === "grpc"),
     ).toBe(true);
+  });
+
+  it("does not treat commented or quoted gRPC stub names as client usage", async () => {
+    const workspace = await tempDir("atlas-grpc-mask-");
+    await writeTree(workspace, {
+      "catalog/package.json": JSON.stringify({ name: "catalog" }),
+      "catalog/catalog.proto": `syntax = "proto3";\nservice CatalogService {\n  rpc GetItem (GetItemRequest) returns (GetItemResponse);\n}\n`,
+      "storefront/package.json": JSON.stringify({ name: "storefront" }),
+      "storefront/src/client.js":
+        'const DOC = "grpc client CatalogServiceClient is not used here";\n// const client = new CatalogServiceClient("catalog:50051");\n/* new CatalogServiceClient("catalog:50051") */\n',
+      "checkout/pyproject.toml": "[project]\nname = \"checkout\"\n",
+      "checkout/client.py":
+        'DOC = "grpc client CatalogServiceStub is not used here"\n# stub = CatalogServiceStub(channel)\n\"\"\"\nCatalogServiceStub\ngrpc.insecure_channel(\'catalog:50051\')\n\"\"\"\n',
+    });
+    const graph = buildGraph(await ingestWorkspace(workspace));
+    expect(graph.edges.some((edge) => edge.kind === "grpc")).toBe(false);
+  });
+
+  it("keeps Azure SQL Server distinct from Postgres during datastore merge", async () => {
+    const workspace = await tempDir("atlas-mssql-");
+    await writeTree(workspace, {
+      "catalog/package.json": JSON.stringify({ name: "catalog" }),
+      "infra/main.tf": `resource "aws_db_instance" "pg" {\n  identifier = "catalog-postgres"\n  engine = "postgres"\n}\n\nresource "azurerm_mssql_server" "sql" {\n  name = "azure-sql"\n}\n`,
+    });
+    const graph = buildGraph(await ingestWorkspace(workspace));
+    expect(graph.datastores.some((node) => node.name === "catalog-postgres" && node.datastoreKind === "postgres")).toBe(true);
+    expect(graph.datastores.some((node) => node.name === "azure-sql" && node.datastoreKind === "mssql")).toBe(true);
   });
 });

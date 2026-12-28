@@ -93,7 +93,7 @@ This is a Milestone 1 simplification. A later model should separate Broker from 
 
 ### Datastore
 
-Postgres, Redis, MySQL, MongoDB, DynamoDB, SQLite, or unknown. Discovered from images, connection URLs, client construction sites, and Terraform resources.
+Postgres, Redis, MySQL, MongoDB, DynamoDB, MSSQL, SQLite, or unknown. Discovered from images, connection URLs, client construction sites, and Terraform resources.
 
 ### External
 

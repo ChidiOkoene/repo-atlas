@@ -11,6 +11,7 @@ export type DatastoreKind =
   | "redis"
   | "sqlite"
   | "dynamodb"
+  | "mssql"
   | "unknown";
 
 export type QueueKind = "kafka" | "redis" | "rabbitmq" | "sqs" | "sns" | "pubsub" | "unknown";

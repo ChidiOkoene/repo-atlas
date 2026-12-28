@@ -4,7 +4,7 @@ import { endpointId } from "../domain/ids.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { appendAll } from "../util/append.js";
 import { LineIndex, readExtractableText, relativePosix, walkFiles } from "../util/fs.js";
-import { evidenceAt, findMatchingBrace, maskComments, readIdent, skipWs } from "./text.js";
+import { evidenceAt, findMatchingBrace, maskGraphql, readIdent, skipWs } from "./text.js";
 
 const ROOT_TYPES = new Set(["Query", "Mutation", "Subscription"]);
 
@@ -28,7 +28,7 @@ export function parseGraphqlText(text: string, file: string, serviceId: string):
     return { endpoints, warnings };
   }
 
-  const masked = maskComments(text, "graphql");
+  const masked = maskGraphql(text);
   const lines = new LineIndex(text);
   const seen = new Set<string>();
   let i = 0;
@@ -164,13 +164,19 @@ function findTypeBodyStart(text: string, from: number): number {
     }
     i = skipWs(text, close + 1);
   }
+  i = skipDirectives(text, i);
   const implementsIdent = readIdent(text, i);
   if (implementsIdent?.ident === "implements") {
     i = skipWs(text, implementsIdent.next);
     while (i < text.length && (text[i] ?? "") !== "{") {
+      i = skipDirectives(text, i);
+      if ((text[i] ?? "") === "{") {
+        break;
+      }
       i += 1;
     }
   }
+  i = skipDirectives(text, i);
   i = skipWs(text, i);
   return (text[i] ?? "") === "{" ? i : -1;
 }
@@ -196,6 +202,10 @@ function extractFields(body: string, bodyOffset: number): Array<{ name: string; 
       continue;
     }
     i = skipWs(body, i);
+    if ((body[i] ?? "") === "@") {
+      i = skipDirectives(body, i);
+      continue;
+    }
     const ident = readIdent(body, i);
     if (!ident) {
       i += 1;
@@ -209,4 +219,34 @@ function extractFields(body: string, bodyOffset: number): Array<{ name: string; 
     i = ident.next;
   }
   return fields;
+}
+
+function skipDirectives(text: string, from: number): number {
+  let i = skipWs(text, from);
+  while ((text[i] ?? "") === "@") {
+    i += 1;
+    const ident = readIdent(text, i);
+    if (!ident) {
+      break;
+    }
+    i = skipWs(text, ident.next);
+    if ((text[i] ?? "") === "(") {
+      let depth = 0;
+      while (i < text.length) {
+        const ch = text[i] ?? "";
+        if (ch === "(") {
+          depth += 1;
+        } else if (ch === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            i += 1;
+            break;
+          }
+        }
+        i += 1;
+      }
+    }
+    i = skipWs(text, i);
+  }
+  return i;
 }

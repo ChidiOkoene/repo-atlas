@@ -9,8 +9,11 @@ import {
   findMatchingBrace,
   makeEvidence,
   maskComments,
+  maskSourceComments,
+  maskSourceForStubs,
   readIdent,
   skipWs,
+  type SourceLanguage,
 } from "./text.js";
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".js", ".mjs", ".cjs", ".py", ".go"]);
@@ -189,7 +192,7 @@ export async function extractGrpcClientCalls(
       if ("skip" in loaded) {
         continue;
       }
-      appendAll(calls, scanGrpcClients(fromServiceId, rel, loaded.text, aliases, stubAliases));
+      appendAll(calls, scanGrpcClients(fromServiceId, rel, loaded.text, ext, aliases, stubAliases));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("grpc-client-read", `Could not read source file: ${message}`, rel));
@@ -203,13 +206,16 @@ function scanGrpcClients(
   fromServiceId: string,
   file: string,
   text: string,
+  ext: string,
   aliases: Map<string, string>,
   stubAliases: Map<string, string>,
 ): RawCall[] {
-  const masked = maskComments(text, "source");
+  const language: SourceLanguage = ext === ".py" ? "python" : "clike";
+  const stubScan = maskSourceForStubs(text, language);
+  const channelScan = maskSourceComments(text, language);
   const lines = new LineIndex(text);
   const calls: RawCall[] = [];
-  const hasGrpcContext = looksLikeGrpcFile(masked);
+  const hasGrpcContext = looksLikeGrpcFile(stubScan) || looksLikeGrpcFile(channelScan);
 
   if (hasGrpcContext) {
     for (const [alias, target] of stubAliases) {
@@ -217,8 +223,8 @@ function scanGrpcClients(
         continue;
       }
       let from = 0;
-      while (from < masked.length) {
-        const index = indexOfIdent(masked, alias, from);
+      while (from < stubScan.length) {
+        const index = indexOfIdent(stubScan, alias, from);
         if (index < 0) {
           break;
         }
@@ -233,7 +239,7 @@ function scanGrpcClients(
         });
       }
     }
-    appendAll(calls, scanGrpcChannels(fromServiceId, file, masked, lines, aliases));
+    appendAll(calls, scanGrpcChannels(fromServiceId, file, stubScan, channelScan, lines, aliases));
   }
   return calls;
 }
@@ -241,7 +247,8 @@ function scanGrpcClients(
 function scanGrpcChannels(
   fromServiceId: string,
   file: string,
-  text: string,
+  stubScan: string,
+  channelScan: string,
   lines: LineIndex,
   aliases: Map<string, string>,
 ): RawCall[] {
@@ -249,13 +256,13 @@ function scanGrpcChannels(
   const markers = ["grpc.Dial(", "grpc.insecure_channel(", "grpc.secure_channel(", "credentials.createInsecure("];
   for (const marker of markers) {
     let from = 0;
-    while (from < text.length) {
-      const index = text.indexOf(marker, from);
+    while (from < stubScan.length) {
+      const index = stubScan.indexOf(marker, from);
       if (index < 0) {
         break;
       }
       from = index + marker.length;
-      const window = text.slice(index, Math.min(text.length, index + 180));
+      const window = channelScan.slice(index, Math.min(channelScan.length, index + 180));
       const host = hostFromChannelWindow(window);
       if (!host) {
         continue;
@@ -421,6 +428,8 @@ function extractRpcs(body: string, bodyOffset: number): RpcDecl[] {
       } else if (ch === "{" && depth === 0) {
         const close = findMatchingBrace(body, j);
         j = close < 0 ? body.length : close;
+      } else if (depth === 0 && startsWithRpcKeyword(body, j)) {
+        break;
       }
       j += 1;
     }
@@ -429,7 +438,7 @@ function extractRpcs(body: string, bodyOffset: number): RpcDecl[] {
     if (parsed) {
       rpcs.push({ ...parsed, index: bodyOffset + stmtStart });
     }
-    i = j < body.length ? j + 1 : body.length;
+    i = (body[j] ?? "") === ";" ? j + 1 : j;
   }
   return rpcs;
 }
@@ -523,6 +532,13 @@ function readQualifiedType(text: string, index: number): string {
     break;
   }
   return text.slice(start, i);
+}
+
+function startsWithRpcKeyword(text: string, index: number): boolean {
+  if (index > 0 && isIdentChar(text[index - 1] ?? "")) {
+    return false;
+  }
+  return text.startsWith("rpc", index) && !isIdentChar(text[index + 3] ?? "");
 }
 
 function rpcSummary(rpc: RpcDecl): string {
