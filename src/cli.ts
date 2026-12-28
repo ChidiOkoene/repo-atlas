@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { formatWarnings } from "./domain/warnings.js";
 import { diffGraphs } from "./drift/diff.js";
 import { formatDriftMarkdown, formatDriftText } from "./drift/format.js";
@@ -731,8 +733,16 @@ Usage:
 `;
 }
 
-const entry = process.argv[1] ?? "";
-if (entry.endsWith("cli.js") || entry.endsWith("cli.ts")) {
+function isDirectCliRun(entry: string | undefined): boolean {
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return entry.endsWith("cli.js") || entry.endsWith("cli.ts");
+  }
+}
+
+if (isDirectCliRun(process.argv[1])) {
   const code = await runCli(process.argv);
   process.exit(code);
 }

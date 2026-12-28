@@ -1,9 +1,11 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
-import { fixtureWorkspace } from "./helpers.js";
+import { fixtureWorkspace, repoRoot } from "./helpers.js";
 
 function captureIo(): { stdout: string; stderr: string; io: { stdout: { write(chunk: string): void }; stderr: { write(chunk: string): void } } } {
   const state = { stdout: "", stderr: "" };
@@ -56,5 +58,18 @@ describe("CLI", () => {
     expect(blastIo.stdout).toContain("payments");
     expect(blastIo.stdout).toContain("postgres");
     expect(blastIo.stdout).toContain("/v1/orders");
+  });
+
+  it("runs --help when invoked through a repo-atlas bin symlink", async () => {
+    const cliPath = path.join(repoRoot, "dist", "cli.js");
+    if (!existsSync(cliPath)) {
+      execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "pipe" });
+    }
+    const binDir = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-bin-"));
+    const binPath = path.join(binDir, "repo-atlas");
+    await symlink(cliPath, binPath);
+    const help = execFileSync(binPath, ["--help"], { encoding: "utf8" });
+    expect(help).toContain("RepoAtlas — firm-level multi-repo architecture vault");
+    expect(help).toContain("repo-atlas ingest");
   });
 });

@@ -1,87 +1,82 @@
+<div align="center">
+
 # RepoAtlas
 
-RepoAtlas is a firm-level multi-repo onboarding and architecture platform.
+**One living atlas for every microservice your firm ships.**
 
-It is built to ingest a company's service repositories and infrastructure configs, recover how those services actually talk to each other, and emit one portable Markdown + diagram vault per firm. The long-term product has two layers:
+RepoAtlas syncs a multi-repo workspace, recovers how services actually talk to each other, and writes a portable architecture vault: Markdown, diagrams, a queryable graph, and an offline HTML explorer.
 
-1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
-2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
+[![CI](https://github.com/ChidiOkoene/repo-atlas/actions/workflows/ci.yml/badge.svg)](https://github.com/ChidiOkoene/repo-atlas/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](package.json)
+[![Local-first](https://img.shields.io/badge/local--first-zero%20SaaS-0f8f82.svg)](#60-second-quickstart)
 
-This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, **Milestone 3a**, and **Milestone 3b**: a working local CLI that syncs repositories from `repo-atlas.yaml`, scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, extracts Protobuf/gRPC, GraphQL, and Terraform contracts, exports a self-contained HTML Atlas Explorer, and publishes a reusable GitHub Action for sticky pull request comments.
+</div>
 
-## Current status
+![Harbor Market Atlas Explorer in light theme, with the payments service selected and blast radius highlighted](docs/assets/explorer-graph-light.png)
 
-Implemented now:
+*Harbor Market is a fictional fixture in this repository. The screenshot is a real `export-html` render from the current CLI.*
 
-- Multi-repo workspace discovery from package manifests (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles), including shallow nested manifests and npm/pnpm/yarn/turbo workspace packages
-- Deterministic static ingestion of workspace and repo-local Compose files, Kubernetes YAML, OpenAPI specs, Protobuf/gRPC services, GraphQL schemas, Terraform resources, and source-level HTTP / gRPC / queue / datastore references
-- File path + line evidence on extracted edges
-- Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
-- Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
-- Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
-- CLI: `repo-atlas sync`, `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas export-html`, `repo-atlas mcp`, `repo-atlas pr-impact`, and `repo-atlas pr-comment`
-- Config-driven multi-repo sync from `repo-atlas.yaml` / `.yml` / `.json`, including optional `ingest` and `export-html` chaining
-- Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
-- Read-only stdio MCP server with tools for listing services, service overviews, blast radius, path tracing, shared contracts, and architecture search
-- PR-diff blast-radius analysis from `--files`, a unified diff, or a git range, with Markdown or JSON output
-- Reusable GitHub Action that posts one sticky pull request comment with blast radius and optional architecture drift
-- Self-contained HTML Atlas Explorer (`export-html`) with an interactive SVG graph, blast-radius highlighting, contracts table, onboarding guides, and optional drift view
-- GitHub Actions CI on Node 20 and 22
-- Fictional Harbor Market fixture under `examples/harbor-market`, Cedar Relay fixture under `examples/cedar-relay`, and automated tests
+## Why RepoAtlas
 
-Not implemented yet (planned for later milestones):
+Single-repo wikis describe one service at a time. Hosted internal developer portals usually want agents, accounts, and a control plane. RepoAtlas sits in between: point it at a folder of repositories and infrastructure configs, and it compiles one firm-wide atlas you can open in Git, Obsidian, a browser, CI, or a coding agent.
 
-- Runtime tracing, service execution, or production telemetry
-- Auth, multi-tenant hosting, or a hosted web UI
+## What it ships
 
-Extraction is static and heuristic. It does not compile or run the scanned services. False negatives are expected for highly dynamic clients, generated code, and unconventional config layouts.
+| Capability | What you get |
+| --- | --- |
+| **Multi-repo ingest** | `repo-atlas sync` clones or updates repos listed in `repo-atlas.yaml`. `repo-atlas ingest` scans REST/OpenAPI, Protobuf/gRPC, GraphQL, Kafka/queues, Docker Compose, Kubernetes, and Terraform. |
+| **Living architecture vault** | Firm-wide `ARD.md`, `CONTRACTS.md`, Mermaid diagrams, and a per-service `FIRST-WEEK-GUIDE.md` onboarding vault. |
+| **Architecture drift** | Re-ingest writes `DRIFT.md`. `repo-atlas drift --fail-on-drift` compares two `atlas-graph.json` snapshots and can fail CI. |
+| **Offline Atlas Explorer** | `repo-atlas export-html` writes one self-contained HTML file with a clickable service graph, blast-radius highlighting, contracts, onboarding, drift, and light/dark themes. |
+| **MCP for coding agents** | `repo-atlas mcp` is a local stdio server with six read-only tools: `list_services`, `get_service_overview`, `get_blast_radius`, `trace_path`, `get_shared_contracts`, and `search_architecture`. |
+| **PR blast radius** | `repo-atlas pr-impact` maps a file list, unified diff, or git range onto downstream services. The reusable GitHub Action in `action.yml` posts or updates one sticky pull request comment. |
 
-## Quickstart
+Extraction is static and heuristic. RepoAtlas reads source and config; it does not compile, run, or trace the scanned services. Dynamic clients, generated code, and unusual layouts can produce missed edges.
 
-Requirements: Node.js 20+ and npm.
+![Cedar Relay Atlas Explorer in dark theme, showing gRPC, GraphQL, and infrastructure chips](docs/assets/explorer-graph-dark.png)
+
+*Cedar Relay is a second fictional fixture for Protobuf/gRPC, GraphQL, and Terraform.*
+
+![Contracts tab listing REST, gRPC, GraphQL, queue, and datastore contracts with file and line evidence](docs/assets/explorer-contracts.png)
+
+*Contracts tab from a vault built by ingesting both fictional fixtures together, so every protocol family is visible in one table. Evidence is `file:line` from the scanned workspace.*
+
+## 60-second quickstart
+
+Requirements: Node.js 20+ and npm. The package is not published to the public npm registry; run it from a clone.
 
 ```bash
-npm install
+git clone https://github.com/ChidiOkoene/repo-atlas.git
+cd repo-atlas
+npm ci
 npm run build
-npm test
-```
-
-Sync repositories listed in a manifest, then ingest:
-
-```bash
-node dist/cli.js sync --config examples/repo-atlas.yaml --workspace ./workspace --dry-run
-node dist/cli.js sync --config ./repo-atlas.yaml --ingest --export-html
-```
-
-`repo-atlas.yaml` lists each repository `url`, optional `name`, `ref`, and `depth` (`1` by default, `0` for a full clone). `--workspace` / `--out` override the manifest workspace. `--only name1,name2` syncs a subset. Existing checkouts are fetched and fast-forwarded only when the working tree is clean; dirty trees and non-git directories are left untouched. Credentials embedded in git URLs are redacted from logs and JSON output.
-
-Ingest the sample firm and write a vault:
-
-```bash
 node dist/cli.js ingest examples/harbor-market --out ./vault
-# refuse writing onto the workspace unless --force is passed
+node dist/cli.js export-html ./vault
 ```
 
-Query blast radius from the generated graph:
+Open `vault/atlas.html` in a browser via `file://`. The explorer embeds the graph and vault pages. It does not load scripts, styles, or fonts from the network.
+
+Try the second fixture the same way:
 
 ```bash
-node dist/cli.js blast-radius ./vault/atlas-graph.json orders
+node dist/cli.js ingest examples/cedar-relay --out ./vault-cedar
+node dist/cli.js export-html ./vault-cedar
 ```
 
-Compare two graph snapshots:
+Query blast radius and compare snapshots:
 
 ```bash
-node dist/cli.js drift ./vault-old/atlas-graph.json ./vault/atlas-graph.json
-node dist/cli.js drift ./old.json ./new.json --json
-node dist/cli.js drift ./old.json ./new.json --out ./DRIFT.md --fail-on-drift
+node dist/cli.js blast-radius ./vault/atlas-graph.json payments
+node dist/cli.js ingest examples/harbor-market --out ./vault
+node dist/cli.js drift ./vault/atlas-graph.json ./vault/atlas-graph.json --fail-on-drift
 ```
 
-Re-running `ingest` into an existing vault loads the previous `atlas-graph.json`, writes `DRIFT.md`, and links that report from the vault `README.md` and `ARD.md`. The first ingest records a baseline. If the previous graph file exists but cannot be parsed, ingest warns and starts a fresh baseline. `drift --out` requires a path and will not overwrite either input graph.
+The second `ingest` into an existing vault writes `DRIFT.md`. The first ingest records a baseline.
 
 Start the read-only MCP server for a coding agent:
 
 ```bash
-node dist/cli.js mcp --graph ./vault/atlas-graph.json
 node dist/cli.js mcp --vault ./vault
 ```
 
@@ -102,14 +97,28 @@ Map a pull request onto downstream impact:
 
 ```bash
 node dist/cli.js pr-impact ./vault/atlas-graph.json --files orders/openapi.yaml,orders/app/main.py
-node dist/cli.js pr-impact ./vault/atlas-graph.json --diff ./pr.diff --json
-node dist/cli.js pr-impact ./vault/atlas-graph.json --git-range origin/main..HEAD --repo-root . --out ./pr-impact.md
-node dist/cli.js pr-comment --graph ./vault/atlas-graph.json --base-ref origin/main --head-ref HEAD --comment-mode none
 ```
+
+Sync from a manifest (the sample URLs are fictional; use `--dry-run` to print the plan):
+
+```bash
+node dist/cli.js sync --config examples/repo-atlas.yaml --workspace ./workspace --dry-run
+```
+
+`npm run repo-atlas -- --help` runs the same CLI. After `npm link`, the `repo-atlas` binary is also available on `PATH`.
+
+## How it compares
+
+| | Single-repo AI wikis | Heavy SaaS IDPs | RepoAtlas |
+| --- | --- | --- | --- |
+| **Unit of work** | One repository | Org catalog, usually hosted | Local workspace of many service repos plus shared infra |
+| **Where it runs** | Vendor cloud | Vendor cloud, agents, and SSO | Your machine or CI, Node.js 20+ |
+| **What you keep** | Generated pages in the vendor UI | Catalog records in the vendor | Markdown vault, `atlas-graph.json`, and one offline HTML explorer |
+| **Agents and CI** | Chat over a single repo | Vendor APIs | Local MCP tools, CLI queries, `pr-impact`, and a sticky-comment GitHub Action |
 
 ## GitHub Action
 
-Every pull request can get one sticky RepoAtlas comment. Copy [`examples/workflows/repo-atlas-pr-impact.yml`](examples/workflows/repo-atlas-pr-impact.yml) and see [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md).
+Copy [`examples/workflows/repo-atlas-pr-impact.yml`](examples/workflows/repo-atlas-pr-impact.yml) into `.github/workflows/`. Details: [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md).
 
 ```yaml
 permissions:
@@ -126,26 +135,24 @@ steps:
       comment-mode: sticky
 ```
 
-`graph` is required unless `workspace` is set. Optional inputs include `previous-graph`, `fail-on-risk`, and `comment-mode` (`sticky`, `new`, or `none`).
+Pin `uses:` to a release tag or commit SHA when you adopt this in production. `graph` is required unless `workspace` is set.
 
-Export a vault, or a standalone graph file, to a single offline HTML explorer:
+## CLI reference
 
-```bash
-node dist/cli.js export-html ./vault
-node dist/cli.js export-html ./vault --out ./atlas.html
-node dist/cli.js export-html --graph ./vault/atlas-graph.json --out ./atlas.html
+```text
+repo-atlas sync [--config <repo-atlas.yaml>] [--workspace <dir>] [--ingest] [--export-html] [--dry-run]
+repo-atlas ingest <workspace> --out <vault> [--force]
+repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
+repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
+repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.json>]
+repo-atlas mcp --graph <atlas-graph.json>
+repo-atlas mcp --vault <vault-dir>
+repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head>)
+repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--comment-mode sticky|new|none]
+repo-atlas --help
 ```
 
-Open the generated file in a browser via `file://`. The explorer embeds the graph, `DRIFT.md` when present, and per-service `FIRST-WEEK-GUIDE.md` / `README.md` content. It does not load scripts, styles, or fonts from the network.
-
-Optional flags:
-
-```bash
-node dist/cli.js blast-radius ./vault/atlas-graph.json orders --json
-node dist/cli.js blast-radius ./vault/atlas-graph.json orders --files orders/app/main.py
-```
-
-After `npm run build`, the same commands work as `npx repo-atlas ...` from this package, or `repo-atlas ...` if the package is linked.
+`ingest` refuses to write a vault onto the workspace unless `--force` is passed. Re-running `ingest` into an existing vault loads the previous `atlas-graph.json` and writes `DRIFT.md`.
 
 ## Vault layout
 
@@ -180,32 +187,23 @@ my-firm/
   notifications/
 ```
 
-Each child directory with a recognized manifest is treated as a service repository. Image-only Compose/Kubernetes workloads such as Postgres, Redis, and Kafka become datastore or queue nodes.
+Each child directory with a recognized manifest (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles) is treated as a service repository. Image-only Compose/Kubernetes workloads such as Postgres, Redis, and Kafka become datastore or queue nodes.
 
-## Sample fixture
+## Examples and docs
 
-`examples/harbor-market` is a fictional four-service e-commerce firm:
+- [examples/harbor-market](examples/harbor-market) — fictional four-service e-commerce firm: `gateway`, `orders`, `payments`, `notifications`, plus Postgres, Redis, and Kafka
+- [examples/cedar-relay](examples/cedar-relay) — fictional catalog firm with Protobuf/gRPC, GraphQL, and Terraform
+- [examples/repo-atlas.yaml](examples/repo-atlas.yaml) — fictional multi-repo sync manifest; the URLs are examples only
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — component boundaries, domain model, and pipeline stages
+- [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md) — Action inputs, outputs, and sticky comment behavior
 
-- `gateway` — public HTTP edge
-- `orders` — order API, Postgres, `order.created`
-- `payments` — charges, Postgres, Redis, `payment.completed`, external HTTP API
-- `notifications` — Kafka worker
+These fixtures exist to exercise the CLI. They are not production systems and contain no real credentials or third-party internal data.
 
-It exists only to exercise ingest, vault generation, blast radius, drift detection, MCP queries, PR impact analysis, and HTML export. It is not a production system.
+## Current limits
 
-`examples/repo-atlas.yaml` is a fictional multi-repo sync manifest for Harbor Market-style services. The URLs are examples only.
-
-`examples/cedar-relay` is a second fictional fixture for Milestone 3a:
-
-- `catalog` — Protobuf/gRPC and GraphQL contracts
-- `storefront` — gRPC client of `catalog`
-- `infra/main.tf` — Postgres, SQS, SNS, Pub/Sub, and a Kubernetes deployment
-
-It is not a production system.
-
-## Architecture
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component boundaries, the domain model, pipeline stages, and open decisions. GitHub Action usage is in [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md).
+- Runtime tracing, service execution, and production telemetry are out of scope
+- There is no hosted web UI, auth, or multi-tenant service
+- `sync` clones git remotes listed in `repo-atlas.yaml`; it does not call GitHub or GitLab hosting APIs
 
 ## Development
 
@@ -214,6 +212,8 @@ npm run typecheck
 npm run build
 npm test
 ```
+
+CI runs on Node 20 and 22.
 
 ## License
 
