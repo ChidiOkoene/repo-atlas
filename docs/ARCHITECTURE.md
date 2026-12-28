@@ -1,6 +1,6 @@
 # RepoAtlas architecture
 
-This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection.
+This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors.
 
 RepoAtlas is a **local, static, multi-repo architecture compiler**. It reads a workspace of service repositories plus shared infrastructure configs and writes two artifacts:
 
@@ -16,7 +16,7 @@ workspace directory
         │
         ▼
 ┌───────────────────┐
-│ Ingestion engine  │  discover repos, parse Compose/K8s/OpenAPI/manifests/source
+│ Ingestion engine  │  discover repos, parse Compose/K8s/OpenAPI/proto/GraphQL/Terraform/source
 └─────────┬─────────┘
           │ IngestInventory (raw facts + evidence)
           ▼
@@ -41,6 +41,7 @@ workspace directory
 | CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, and `drift`, call the pipeline, write files or print reports |
 | Domain model | `src/domain/` | Shared types and stable IDs |
 | Ingestion | `src/ingest/` | Workspace discovery and deterministic extractors |
+| Contract extractors | `src/extractors/` | Linear-time Protobuf/gRPC, GraphQL, and Terraform parsers |
 | Graph builder | `src/graph/build.ts` | Normalize inventory into `AtlasGraph` |
 | Blast radius | `src/graph/blast-radius.ts` | Service-level impact query over a graph |
 | Drift detector | `src/drift/` | Compare two `AtlasGraph` snapshots and emit a `DriftReport` |
@@ -59,7 +60,7 @@ Every extracted fact should be explainable:
 - `file` — path relative to the workspace
 - `line` — 1-based line number
 - `snippet` — trimmed source line
-- `extractor` — which parser produced the fact (`compose`, `kubernetes`, `openapi`, `source-http`, …)
+- `extractor` — which parser produced the fact (`compose`, `kubernetes`, `openapi`, `protobuf`, `graphql`, `terraform`, `source-http`, `source-grpc`, …)
 
 Evidence is the contract that later drift detection and PR analysis will diff.
 
@@ -74,10 +75,10 @@ A deployable application boundary, usually one repository:
 
 ### Endpoint / Contract
 
-A service-owned interface, currently mostly HTTP operations from OpenAPI:
+A service-owned interface from OpenAPI, Protobuf, or GraphQL:
 
-- protocol, method, path, operationId, summary
-- evidence pointing at the spec
+- protocol (`http`, `grpc`, or `graphql`), method, path, operationId, summary
+- evidence pointing at the spec or schema file
 
 Call edges may also carry a `contract` string such as `POST /v1/charges` or `order.created`.
 
@@ -92,7 +93,7 @@ This is a Milestone 1 simplification. A later model should separate Broker from 
 
 ### Datastore
 
-Postgres, Redis, MySQL, MongoDB, or unknown. Discovered from images, connection URLs, and client construction sites.
+Postgres, Redis, MySQL, MongoDB, DynamoDB, SQLite, or unknown. Discovered from images, connection URLs, client construction sites, and Terraform resources.
 
 ### External
 
@@ -105,7 +106,7 @@ A typed relationship with evidence:
 | Kind | Meaning |
 | --- | --- |
 | `http` | Synchronous HTTP call |
-| `grpc` | Reserved; Milestone 1 does not extract gRPC deeply |
+| `grpc` | Synchronous gRPC call inferred from generated stubs or channel hosts |
 | `queue-publish` | Service publishes to a topic |
 | `queue-subscribe` | Topic delivers to a service |
 | `db-access` | Service reads or writes a datastore |
@@ -135,17 +136,20 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 2. **Discover repositories.** Immediate child directories with a known manifest become services. Directory name is the service identity; package name is an alias.
 3. **Parse Compose** at the workspace root (`docker-compose.yml`, `compose.yaml`, …). Classify image-only services as datastores or queues. Record env, ports, and `depends_on`.
 4. **Parse Kubernetes YAML** under `k8s/`, `kubernetes/`, `manifests/`, or `deploy/`. Deployments contribute env and ports; Services contribute ports.
-5. **Parse OpenAPI** (`openapi.yaml` / `swagger.json`, …) inside each repo into endpoints.
-6. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
+5. **Parse Terraform** (`.tf`) across the workspace with a linear brace scanner. Datastore, queue/topic, and matched service resources become infra hints with `file:line` evidence.
+6. **Parse OpenAPI** (`openapi.yaml` / `swagger.json`, …) inside each repo into endpoints.
+7. **Parse Protobuf** (`.proto`) into gRPC endpoints (`Service/Method`) and **GraphQL** (`.graphql`, `.gql`) into Query/Mutation/Subscription fields, including `extend type` roots.
+8. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
    - HTTP clients (`fetch`, `axios`, `httpx`, `requests`)
+   - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
    - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, …) resolved through Compose/K8s env
    - queue publish/subscribe topic literals
    - datastore URLs and common client constructors
-7. **Return `IngestInventory`.** No graph merging happens here.
+9. **Return `IngestInventory`.** No graph merging happens here.
 
-Extractors are regex/YAML/JSON based. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers.
+Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning.
 
-Malformed Compose, Kubernetes, OpenAPI, or `atlas.config.json` files produce structured warnings and do not abort the rest of the ingest. UTF-8 BOMs are stripped. Binary source files are skipped.
+Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.config.json` files produce structured warnings and do not abort the rest of the ingest. UTF-8 BOMs are stripped. Binary source files are skipped.
 
 ## Graph builder
 
@@ -187,7 +191,7 @@ First-week guides are generated from the graph. They are a starting point for a 
 - **Transitive downstream:** BFS over that same dependent relation
 - **Upstream services:** services this service calls
 - **Datastores, queues, externals:** adjacent non-service nodes
-- **Exposed contracts:** OpenAPI endpoints owned by the service
+- **Exposed contracts:** OpenAPI, gRPC, and GraphQL endpoints owned by the service
 - **Evidence files:** files attached to incident edges
 
 If `--files` is provided, incident edges are filtered to those whose evidence intersects the file list. If the filter matches nothing, Milestone 1 falls back to the unfiltered service report rather than returning an empty blast radius.
@@ -245,7 +249,7 @@ repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [
 - Should service identity come from deploy names, repo names, or an explicit `atlas.config.json` map?
 - Should later drift milestones store a longer vault history than the previous `atlas-graph.json` snapshot?
 - What is the MCP tool schema, and should blast radius accept a Git diff as a first-class input?
-- How far should Terraform and protobuf extractors go before a plugin model is required?
+- How far should Terraform, protobuf, and GraphQL extractors go before a plugin model is required?
 - Should generated first-week guides be overwritten on every ingest, or merged with human edits?
 
 Until those are decided, the graph schema stays small, the CLI stays local, and the docs stay honest about heuristic extraction.

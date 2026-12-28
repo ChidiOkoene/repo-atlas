@@ -7,27 +7,26 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1** plus **Milestone 2a**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, and reports architecture drift between graph snapshots.
+This repository currently implements **Milestone 1**, **Milestone 2a**, and **Milestone 3a**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift between graph snapshots, and extracts Protobuf/gRPC, GraphQL, and Terraform contracts.
 
 ## Current status
 
 Implemented now:
 
 - Multi-repo workspace discovery from package manifests (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles), including shallow nested manifests and npm/pnpm/yarn/turbo workspace packages
-- Deterministic static ingestion of workspace and repo-local Compose files, Kubernetes YAML, OpenAPI specs, and source-level HTTP / queue / datastore references
+- Deterministic static ingestion of workspace and repo-local Compose files, Kubernetes YAML, OpenAPI specs, Protobuf/gRPC services, GraphQL schemas, Terraform resources, and source-level HTTP / gRPC / queue / datastore references
 - File path + line evidence on extracted edges
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
 - CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, and `repo-atlas drift`
 - Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
-- Fictional Harbor Market fixture under `examples/harbor-market` and automated tests
+- Fictional Harbor Market fixture under `examples/harbor-market`, Cedar Relay fixture under `examples/cedar-relay`, and automated tests
 
 Not implemented yet (planned for later milestones):
 
 - MCP server / agent runtime (the CLI writes structured JSON that a later MCP adapter can serve)
 - PR blast-radius from a Git diff or GitHub check
-- Deep Terraform, protobuf, and gRPC extraction
 - Runtime tracing, service execution, or production telemetry
 - Auth, multi-tenant hosting, or a web UI
 
@@ -119,6 +118,14 @@ Each child directory with a recognized manifest is treated as a service reposito
 - `notifications` — Kafka worker
 
 It exists only to exercise ingest, vault generation, blast radius, and drift detection. It is not a production system.
+
+`examples/cedar-relay` is a second fictional fixture for Milestone 3a:
+
+- `catalog` — Protobuf/gRPC and GraphQL contracts
+- `storefront` — gRPC client of `catalog`
+- `infra/main.tf` — Postgres, SQS, SNS, Pub/Sub, and a Kubernetes deployment
+
+It is not a production system.
 
 ## Architecture
 

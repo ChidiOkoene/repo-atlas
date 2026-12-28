@@ -156,7 +156,7 @@ export function formatBlastRadius(report: BlastRadiusReport): string {
       ? ["  (none extracted)"]
       : report.exposedContracts.map(
           (endpoint) =>
-            `  - ${endpoint.method ?? endpoint.protocol} ${endpoint.path ?? endpoint.id}${
+            `  - ${formatBlastEndpoint(endpoint)}${
               endpoint.operationId ? ` (${endpoint.operationId})` : ""
             }`,
         )),
@@ -172,6 +172,25 @@ export function formatBlastRadius(report: BlastRadiusReport): string {
       : report.impactedFiles.map((file) => `  - ${file}`)),
   ];
   return `${lines.join("\n")}\n`;
+}
+
+function formatBlastEndpoint(endpoint: BlastRadiusReport["exposedContracts"][number]): string {
+  switch (endpoint.protocol) {
+    case "http":
+      return `${endpoint.method ?? "HTTP"} ${endpoint.path ?? endpoint.id}`.trim();
+    case "grpc":
+      return `gRPC ${endpoint.path ?? endpoint.id}`;
+    case "graphql":
+      return `GraphQL ${endpoint.method ?? "QUERY"} ${endpoint.path ?? endpoint.id}`.trim();
+    case "queue":
+    case "db":
+    case "infra":
+      return `${endpoint.protocol} ${endpoint.path ?? endpoint.id}`;
+    default: {
+      const exhaustive: never = endpoint.protocol;
+      return exhaustive;
+    }
+  }
 }
 
 function listOrNone(values: string[]): string {

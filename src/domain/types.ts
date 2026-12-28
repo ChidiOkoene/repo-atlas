@@ -10,11 +10,12 @@ export type DatastoreKind =
   | "mongodb"
   | "redis"
   | "sqlite"
+  | "dynamodb"
   | "unknown";
 
-export type QueueKind = "kafka" | "redis" | "rabbitmq" | "sqs" | "unknown";
+export type QueueKind = "kafka" | "redis" | "rabbitmq" | "sqs" | "sns" | "pubsub" | "unknown";
 
-export type Protocol = "http" | "grpc" | "queue" | "db" | "infra";
+export type Protocol = "http" | "grpc" | "graphql" | "queue" | "db" | "infra";
 
 export type EdgeKind =
   | "http"
