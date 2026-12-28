@@ -4,27 +4,30 @@ export type { IngestWarning };
 
 export type NodeKind = "service" | "datastore" | "queue" | "external";
 
-export type DatastoreKind =
-  | "postgres"
-  | "mysql"
-  | "mongodb"
-  | "redis"
-  | "sqlite"
-  | "dynamodb"
-  | "mssql"
-  | "unknown";
+/** Open datastore kind. Built-in detectors register well-known values such as `postgres`. */
+export type DatastoreKind = string;
+
+export type DataLayer = "ingestion" | "storage" | "processing" | "serving";
 
 export type QueueKind = "kafka" | "redis" | "rabbitmq" | "sqs" | "sns" | "pubsub" | "unknown";
 
 export type Protocol = "http" | "grpc" | "graphql" | "queue" | "db" | "infra";
 
-export type EdgeKind =
+export type BuiltinEdgeKind =
   | "http"
   | "grpc"
   | "queue-publish"
   | "queue-subscribe"
   | "db-access"
-  | "depends-on";
+  | "depends-on"
+  | "http-call"
+  | "data-write"
+  | "data-read"
+  | "workflow-trigger"
+  | "manual-override";
+
+/** Open edge kind. Built-in kinds stay stable; third parties may register more. */
+export type EdgeKind = BuiltinEdgeKind | (string & {});
 
 export type Language = "typescript" | "javascript" | "python" | "go" | "java" | "rust" | "unknown";
 
@@ -71,6 +74,7 @@ export interface DatastoreNode {
   kind: "datastore";
   name: string;
   datastoreKind: DatastoreKind;
+  layer?: DataLayer;
   evidence: Evidence[];
 }
 
@@ -230,6 +234,7 @@ export interface InfraNodeHint {
   role: "service" | "datastore" | "queue" | "external";
   datastoreKind?: DatastoreKind;
   queueKind?: QueueKind;
+  layer?: DataLayer;
   evidence: Evidence;
 }
 

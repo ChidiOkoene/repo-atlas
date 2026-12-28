@@ -113,6 +113,7 @@ function ingestWorkload(
       name,
       role: "datastore",
       datastoreKind: classified.datastoreKind ?? "unknown",
+      ...(classified.layer ? { layer: classified.layer } : {}),
       evidence,
     });
   } else if (classified.role === "queue") {
@@ -180,6 +181,7 @@ function ingestK8sService(
       name,
       role: classified.role === "unknown" ? "service" : classified.role,
       ...(classified.datastoreKind ? { datastoreKind: classified.datastoreKind } : {}),
+      ...(classified.layer ? { layer: classified.layer } : {}),
       ...(classified.queueKind ? { queueKind: classified.queueKind } : {}),
       evidence,
     });

@@ -311,7 +311,7 @@ export function getSharedContracts(
   const datastores = graph.datastores.map((datastore) => {
     const services = uniqueSorted(
       graph.edges
-        .filter((edge) => edge.kind === "db-access" && edge.to === datastore.id)
+        .filter((edge) => isDatastoreAccessEdge(edge.kind) && edge.to === datastore.id)
         .map((edge) => nodeName(graph, edge.from)),
     );
     const evidenceFiles = uniqueSorted(
@@ -700,7 +700,7 @@ function consumerEdgeMatches(protocol: "http" | "grpc" | "graphql", edgeKind: Ed
   switch (protocol) {
     case "http":
     case "graphql":
-      return edgeKind === "http";
+      return edgeKind === "http" || edgeKind === "http-call";
     case "grpc":
       return edgeKind === "grpc";
     default: {
@@ -708,6 +708,10 @@ function consumerEdgeMatches(protocol: "http" | "grpc" | "graphql", edgeKind: Ed
       return exhaustive;
     }
   }
+}
+
+function isDatastoreAccessEdge(kind: Edge["kind"]): boolean {
+  return kind === "db-access" || kind === "data-read" || kind === "data-write";
 }
 
 function endpointMatchesProtocol(endpointProtocol: string, requested: string | undefined): boolean {

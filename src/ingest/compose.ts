@@ -86,6 +86,7 @@ export async function parseComposeFile(
         name: serviceName,
         role: "datastore",
         datastoreKind: classified.datastoreKind ?? "unknown",
+        ...(classified.layer ? { layer: classified.layer } : {}),
         evidence,
       });
     } else if (classified.role === "queue") {

@@ -64,9 +64,9 @@ export const EXPLORER_JS = `
 
   function protocolOf(edge) {
     if (edge.kind === "grpc") return "grpc";
-    if (edge.kind === "http") return isGraphqlEdge(edge) ? "graphql" : "http";
+    if (edge.kind === "http" || edge.kind === "http-call") return isGraphqlEdge(edge) ? "graphql" : "http";
     if (edge.kind === "queue-publish" || edge.kind === "queue-subscribe") return "queue";
-    if (edge.kind === "db-access") return "db";
+    if (edge.kind === "db-access" || edge.kind === "data-read" || edge.kind === "data-write") return "db";
     return "infra";
   }
 

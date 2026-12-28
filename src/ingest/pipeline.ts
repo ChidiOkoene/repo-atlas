@@ -139,6 +139,9 @@ function mergeHints(target: InfraNodeHint[], incoming: InfraNodeHint[]): void {
       if (hint.datastoreKind) {
         existing.datastoreKind = hint.datastoreKind;
       }
+      if (hint.layer) {
+        existing.layer = hint.layer;
+      }
       if (hint.queueKind) {
         existing.queueKind = hint.queueKind;
       }
