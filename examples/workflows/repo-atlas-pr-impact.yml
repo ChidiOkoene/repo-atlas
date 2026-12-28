@@ -1,0 +1,26 @@
+name: RepoAtlas PR impact
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  blast-radius:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: RepoAtlas blast radius
+        uses: ChidiOkoene/repo-atlas@main
+        with:
+          workspace: .
+          # graph: vault/atlas-graph.json
+          # previous-graph: vault-previous/atlas-graph.json
+          comment-mode: sticky
+          fail-on-risk: high
