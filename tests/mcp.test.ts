@@ -7,6 +7,9 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { runMcpServer } from "../src/mcp/server.js";
+import { buildGraph } from "../src/graph/build.js";
+import { getSharedContracts } from "../src/graph/query.js";
+import { ingestWorkspace } from "../src/ingest/pipeline.js";
 import { ingestFixture, repoRoot } from "./helpers.js";
 
 interface JsonRpcResponse {
@@ -131,6 +134,34 @@ describe("MCP stdio server", () => {
     const httpContracts = await client.callTool(15, "get_shared_contracts", { protocol: "http" });
     expect(httpContracts.isError).toBe(false);
     expect(JSON.stringify(httpContracts.data)).toContain("/v1/charges");
+
+    await client.close();
+  });
+
+  it("returns Cedar Relay gRPC and GraphQL contracts for protocol filters", async () => {
+    const graph = buildGraph(await ingestWorkspace(path.join(repoRoot, "examples", "cedar-relay")));
+    const client = await startInProcessServer(graph);
+
+    const grpcContracts = await client.callTool(1, "get_shared_contracts", { protocol: "grpc" });
+    expect(grpcContracts.isError).toBe(false);
+    const grpcData = grpcContracts.data as {
+      http?: Array<{ protocol?: string; path?: string; consumers?: string[]; evidenceFiles?: string[] }>;
+    };
+    expect(grpcData.http?.some((item) => item.protocol === "grpc" && item.path === "CatalogService/GetItem")).toBe(true);
+    expect(grpcData.http?.every((item) => item.protocol === "grpc")).toBe(true);
+    expect(grpcData.http?.some((item) => item.consumers?.includes("storefront"))).toBe(true);
+    expect(grpcData.http?.some((item) => item.evidenceFiles?.some((file) => file.endsWith(".proto")))).toBe(true);
+    expect(JSON.stringify(grpcData.http ?? [])).not.toContain("QUERY");
+
+    const graphqlContracts = await client.callTool(2, "get_shared_contracts", { protocol: "graphql" });
+    expect(graphqlContracts.isError).toBe(false);
+    const graphqlData = graphqlContracts.data as { http?: Array<{ protocol?: string; path?: string }> };
+    expect(graphqlData.http?.some((item) => item.protocol === "graphql" && item.path === "item")).toBe(true);
+    expect(graphqlData.http?.every((item) => item.protocol === "graphql")).toBe(true);
+
+    const queried = getSharedContracts(graph, { protocol: "grpc", service: "catalog" });
+    expect(queried.http.every((item) => item.protocol === "grpc")).toBe(true);
+    expect(queried.queues).toEqual([]);
 
     await client.close();
   });

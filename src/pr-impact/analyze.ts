@@ -35,7 +35,7 @@ export interface PrImpactReport {
 const CONTRACT_FILE_PATTERN =
   /(^|\/)(openapi|swagger)(\.|$)|(^|\/)[^/]+\.(proto|avsc|graphql|gql)$|(^|\/)schema\.(sql|prisma)$|(^|\/)prisma\/schema\.prisma$/i;
 const INFRA_FILE_PATTERN =
-  /(^|\/)(docker-)?compose(\.[^/]+)?\.ya?ml$|(^|\/)(k8s|kubernetes|manifests|deploy)\/.+\.ya?ml$|(^|\/)(Dockerfile|Chart\.yaml)$/i;
+  /(^|\/)(docker-)?compose(\.[^/]+)?\.ya?ml$|(^|\/)(k8s|kubernetes|manifests|deploy)\/.+\.ya?ml$|(^|\/)(Dockerfile|Chart\.yaml)$|(^|\/)[^/]+\.tf$/i;
 
 export function analyzePrImpact(graph: AtlasGraph, changedFiles: string[], graphLabel = "atlas-graph.json"): PrImpactReport {
   const files = uniqueSorted(changedFiles.map(normalizeRepoPath).filter(Boolean));

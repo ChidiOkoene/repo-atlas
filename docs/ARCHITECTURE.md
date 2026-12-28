@@ -236,7 +236,7 @@ Unknown tools or services return structured `isError` results and do not crash t
 
 ## PR impact
 
-`analyzePrImpact()` maps changed paths onto the service whose repo root owns the file. Evidence fallback applies only to files outside every service root, such as a shared `docker-compose.yml` or `k8s/*.yaml`, and even then only to the service(s) that file defines or configures. It flags OpenAPI/schema/proto contract files, Compose/Kubernetes infra files, and architecture evidence files, then unions downstream blast radius across every touched service.
+`analyzePrImpact()` maps changed paths onto the service whose repo root owns the file. Evidence fallback applies only to files outside every service root, such as a shared `docker-compose.yml`, `k8s/*.yaml`, or `infra/*.tf`, and even then only to the service(s) that file defines or configures. It flags OpenAPI/schema/proto/GraphQL contract files, Compose/Kubernetes/Terraform infra files, and architecture evidence files, then unions downstream blast radius across every touched service.
 
 Risk is a transparent heuristic:
 

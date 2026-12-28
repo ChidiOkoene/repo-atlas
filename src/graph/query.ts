@@ -86,7 +86,8 @@ export interface TracePathResult {
 }
 
 export interface SharedHttpContract {
-  kind: "http";
+  kind: "http" | "grpc" | "graphql";
+  protocol: "http" | "grpc" | "graphql";
   serviceId: string;
   serviceName: string;
   method?: string;
@@ -252,15 +253,17 @@ export function getSharedContracts(
 
   const http = graph.services.flatMap((owner) =>
     owner.endpoints
+      .filter(isSharedEndpoint)
       .filter((endpoint) => endpointMatchesProtocol(endpoint.protocol, protocol))
       .map((endpoint) => {
         const consumers = uniqueSorted(
           graph.edges
-            .filter((edge) => edge.to === owner.id && (edge.kind === "http" || edge.kind === "grpc"))
+            .filter((edge) => edge.to === owner.id && consumerEdgeMatches(endpoint.protocol, edge.kind))
             .map((edge) => nodeName(graph, edge.from)),
         );
         const item: SharedHttpContract = {
-          kind: "http",
+          kind: endpoint.protocol,
+          protocol: endpoint.protocol,
           serviceId: owner.id,
           serviceName: owner.name,
           consumers,
@@ -683,6 +686,28 @@ function toPathEdge(edge: Edge): PathEdge {
     item.contract = edge.contract;
   }
   return item;
+}
+
+function isSharedEndpointProtocol(protocol: string): protocol is "http" | "grpc" | "graphql" {
+  return protocol === "http" || protocol === "grpc" || protocol === "graphql";
+}
+
+function isSharedEndpoint(endpoint: Endpoint): endpoint is Endpoint & { protocol: "http" | "grpc" | "graphql" } {
+  return isSharedEndpointProtocol(endpoint.protocol);
+}
+
+function consumerEdgeMatches(protocol: "http" | "grpc" | "graphql", edgeKind: Edge["kind"]): boolean {
+  switch (protocol) {
+    case "http":
+    case "graphql":
+      return edgeKind === "http";
+    case "grpc":
+      return edgeKind === "grpc";
+    default: {
+      const exhaustive: never = protocol;
+      return exhaustive;
+    }
+  }
 }
 
 function endpointMatchesProtocol(endpointProtocol: string, requested: string | undefined): boolean {
