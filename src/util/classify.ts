@@ -1,14 +1,8 @@
-import type { DatastoreKind, Language, QueueKind } from "../domain/types.js";
-
-const DATASTORE_IMAGE_HINTS: Array<{ pattern: RegExp; kind: DatastoreKind; name: string }> = [
-  { pattern: /postgres/i, kind: "postgres", name: "postgres" },
-  { pattern: /mysql|mariadb/i, kind: "mysql", name: "mysql" },
-  { pattern: /mongo/i, kind: "mongodb", name: "mongodb" },
-  { pattern: /redis/i, kind: "redis", name: "redis" },
-  { pattern: /sqlite/i, kind: "sqlite", name: "sqlite" },
-  { pattern: /dynamodb/i, kind: "dynamodb", name: "dynamodb" },
-  { pattern: /mssql|sqlserver|sql-server/i, kind: "mssql", name: "mssql" },
-];
+import type { DataLayer, DatastoreKind, Language, QueueKind } from "../domain/types.js";
+import {
+  classifyDatastoreNameWithDetectors,
+  classifyImageWithDetectors,
+} from "../registry/datastores.js";
 
 const QUEUE_IMAGE_HINTS: Array<{ pattern: RegExp; kind: QueueKind; name: string }> = [
   { pattern: /kafka|redpanda/i, kind: "kafka", name: "kafka" },
@@ -21,11 +15,16 @@ export function classifyImage(image: string): {
   datastoreKind?: DatastoreKind;
   queueKind?: QueueKind;
   canonicalName?: string;
+  layer?: DataLayer;
 } {
-  for (const hint of DATASTORE_IMAGE_HINTS) {
-    if (hint.pattern.test(image)) {
-      return { role: "datastore", datastoreKind: hint.kind, canonicalName: hint.name };
-    }
+  const detector = classifyImageWithDetectors(image);
+  if (detector) {
+    return {
+      role: "datastore",
+      datastoreKind: detector.kind,
+      canonicalName: detector.canonicalName,
+      layer: detector.layer,
+    };
   }
   for (const hint of QUEUE_IMAGE_HINTS) {
     if (hint.pattern.test(image)) {
@@ -37,7 +36,10 @@ export function classifyImage(image: string): {
 
 export function classifyDatastoreName(name: string): DatastoreKind {
   const classified = classifyImage(name);
-  return classified.datastoreKind ?? "unknown";
+  if (classified.datastoreKind) {
+    return classified.datastoreKind;
+  }
+  return classifyDatastoreNameWithDetectors(name);
 }
 
 export function classifyQueueName(name: string): QueueKind {

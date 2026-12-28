@@ -177,15 +177,18 @@ function servicesConfiguredByEdge(edge: Edge): string[] {
     case "queue-subscribe":
       return [edge.to];
     case "http":
+    case "http-call":
     case "grpc":
     case "queue-publish":
     case "db-access":
+    case "data-read":
+    case "data-write":
     case "depends-on":
+    case "workflow-trigger":
+    case "manual-override":
       return [edge.from];
-    default: {
-      const exhaustive: never = edge.kind;
-      return exhaustive;
-    }
+    default:
+      return [edge.from];
   }
 }
 
@@ -258,18 +261,21 @@ function contractLinesForService(
         }
         break;
       case "http":
+      case "http-call":
       case "grpc":
         if (edge.from === service.id) {
           lines.push(`${serviceName} consumes ${contract}`);
         }
         break;
       case "db-access":
+      case "data-read":
+      case "data-write":
       case "depends-on":
+      case "workflow-trigger":
+      case "manual-override":
         break;
-      default: {
-        const exhaustive: never = edge.kind;
-        return exhaustive;
-      }
+      default:
+        break;
     }
   }
   return lines;

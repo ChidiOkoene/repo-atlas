@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Evidence, RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
+import { detectorForEnvName, envNameLooksLikeDatastore, matchDatastoreDetectors } from "../registry/datastores.js";
 import { appendAll } from "../util/append.js";
 import { hostFromUrl } from "../util/classify.js";
 import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
@@ -42,15 +43,9 @@ const QUEUE_SUBSCRIBE_PATTERNS: RegExp[] = [
   /subscribe\s*\(\s*\[\s*["']([^"']+)["']/g,
 ];
 
-const DB_PATTERNS: Array<{ regex: RegExp; hint: string }> = [
-  { regex: /postgres(?:ql)?:\/\/[^\s"'`]+/gi, hint: "postgres" },
-  { regex: /mysql:\/\/[^\s"'`]+/gi, hint: "mysql" },
-  { regex: /mongodb(?:\+srv)?:\/\/[^\s"'`]+/gi, hint: "mongodb" },
-  { regex: /redis:\/\/[^\s"'`]+/gi, hint: "redis" },
+const GENERIC_DB_PATTERNS: Array<{ regex: RegExp; hint: string }> = [
   { regex: /\bDATABASE_URL\b/g, hint: "DATABASE_URL" },
   { regex: /\bREDIS_URL\b/g, hint: "REDIS_URL" },
-  { regex: /\bnew\s+Pool\s*\(/g, hint: "postgres" },
-  { regex: /\bcreatePool\s*\(/g, hint: "postgres" },
   { regex: /\bprisma\b|\bPrismaClient\b/g, hint: "prisma" },
 ];
 
@@ -240,7 +235,7 @@ function extractDbCalls(
   lines: LineIndex,
 ): RawCall[] {
   const calls: RawCall[] = [];
-  for (const pattern of DB_PATTERNS) {
+  for (const pattern of GENERIC_DB_PATTERNS) {
     pattern.regex.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.regex.exec(text)) !== null) {
@@ -260,6 +255,16 @@ function extractDbCalls(
         evidence: makeEvidence(file, line, lines.snippet(line), "source-db"),
       });
     }
+  }
+
+  for (const match of matchDatastoreDetectors(text)) {
+    const line = lines.lineAt(match.index);
+    calls.push({
+      fromServiceId: serviceId,
+      protocol: "db",
+      targetHint: match.hint,
+      evidence: makeEvidence(file, line, lines.snippet(line), "source-db"),
+    });
   }
   return calls;
 }
@@ -302,7 +307,11 @@ function resolveTarget(
 }
 
 function protocolForEnv(envName: string, value: string): RawCall["protocol"] {
-  if (/DATABASE|POSTGRES|MYSQL|REDIS|MONGO/.test(envName) || /^(postgres|mysql|redis|mongodb)/.test(value)) {
+  if (
+    envNameLooksLikeDatastore(envName) ||
+    /^(postgres|mysql|redis|mongodb|qdrant)/.test(value) ||
+    detectorForEnvName(envName, value)
+  ) {
     return "db";
   }
   if (/KAFKA|QUEUE|TOPIC|BROKER/.test(envName)) {

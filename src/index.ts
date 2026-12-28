@@ -3,8 +3,10 @@ export type {
   BlastRadiusReport,
   DatastoreNode,
   DriftEvent,
+  DataLayer,
   DriftReport,
   Edge,
+  EdgeKind,
   Endpoint,
   Evidence,
   ExternalNode,
@@ -12,6 +14,17 @@ export type {
   ServiceNode,
 } from "./domain/types.js";
 export { ingestWorkspace } from "./ingest/pipeline.js";
+export {
+  getDatastoreDetector,
+  getEdgeType,
+  listDatastoreDetectors,
+  listEdgeTypes,
+  registerDatastoreDetector,
+  registerEdgeType,
+  unregisterDatastoreDetector,
+  unregisterEdgeType,
+} from "./registry/index.js";
+export type { DatastoreDetector, EdgeTypeDefinition } from "./registry/index.js";
 export { buildGraph, findService, isAtlasGraph } from "./graph/build.js";
 export { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
 export { diffGraphs, baselineDriftReport } from "./drift/diff.js";

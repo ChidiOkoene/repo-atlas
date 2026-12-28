@@ -22,6 +22,7 @@ import {
   topicSlug,
 } from "../domain/ids.js";
 import { warning } from "../domain/warnings.js";
+import { layerForDatastoreKind } from "../registry/datastores.js";
 import { classifyDatastoreName, classifyQueueName, hostnameAliases } from "../util/classify.js";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
@@ -60,11 +61,13 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
         if (existing) {
           existing.evidence.push(hint.evidence);
         } else {
+          const datastoreKind = hint.datastoreKind ?? classifyDatastoreName(hint.name);
           datastores.set(id, {
             id,
             kind: "datastore",
             name: hint.name,
-            datastoreKind: hint.datastoreKind ?? classifyDatastoreName(hint.name),
+            datastoreKind,
+            layer: hint.layer ?? layerForDatastoreKind(datastoreKind),
             evidence: [hint.evidence],
           });
         }
@@ -309,11 +312,13 @@ function applyCall(
         target = existing.id;
       } else {
         const id = datastoreIds.allocate(base, name);
+        const datastoreKind = kind === "unknown" && (name === "prisma" || name === "DATABASE_URL") ? "unknown" : kind;
         datastores.set(id, {
           id,
           kind: "datastore",
           name,
-          datastoreKind: kind === "unknown" && (name === "prisma" || name === "DATABASE_URL") ? "unknown" : kind,
+          datastoreKind,
+          layer: layerForDatastoreKind(datastoreKind),
           evidence: [call.evidence],
         });
         registerAliases(aliasToNode, id, [name, call.targetHint]);
@@ -382,6 +387,12 @@ function resolveDatastoreHint(
   }
   if (hint === "REDIS_URL") {
     return [...datastores.values()].find((node) => node.datastoreKind === "redis")?.id;
+  }
+  if (hint === "QDRANT_URL" || hint === "QDRANT_HOST" || hint === "qdrant") {
+    return [...datastores.values()].find((node) => node.datastoreKind === "qdrant")?.id;
+  }
+  if (hint === "bigquery" || hint.startsWith("BIGQUERY_")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "bigquery")?.id;
   }
   return undefined;
 }

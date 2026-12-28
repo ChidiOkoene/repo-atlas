@@ -103,7 +103,7 @@ This is a Milestone 1 simplification. A later model should separate Broker from 
 
 ### Datastore
 
-Postgres, Redis, MySQL, MongoDB, DynamoDB, MSSQL, SQLite, or unknown. Discovered from images, connection URLs, client construction sites, and Terraform resources.
+An open `datastoreKind` string. Built-in detectors currently cover Postgres, Redis, MySQL, MongoDB, DynamoDB, MSSQL, SQLite, Qdrant, and BigQuery. Third parties can register more detectors with `registerDatastoreDetector()`. Discovered from images, connection URLs, client construction sites, env-var patterns, and Terraform resources. Each detector also carries a layer tag (`ingestion`, `storage`, `processing`, `serving`).
 
 ### External
 
@@ -113,14 +113,23 @@ A hostname that source code calls and that does not resolve to an in-workspace s
 
 A typed relationship with evidence:
 
+Edge kinds live in an open registry (`registerEdgeType()`). Built-in kinds:
+
 | Kind | Meaning |
 | --- | --- |
 | `http` | Synchronous HTTP call |
+| `http-call` | Registered HTTP call edge type for extractors that emit the explicit name |
 | `grpc` | Synchronous gRPC call inferred from generated stubs or channel hosts |
 | `queue-publish` | Service publishes to a topic |
 | `queue-subscribe` | Topic delivers to a service |
 | `db-access` | Service reads or writes a datastore |
+| `data-read` | Service reads a named datastore resource |
+| `data-write` | Service writes a named datastore resource |
 | `depends-on` | Coarser Compose/Kubernetes/env dependency |
+| `workflow-trigger` | Workflow or job step triggers another service or job |
+| `manual-override` | Edge added or relabeled from workspace configuration |
+
+Existing extractors still emit `http` and `db-access`. The additional kinds are registered so later pipeline stages and third parties can use them without changing the closed union.
 
 Queue subscribe edges are stored as `topic → service` so a walk from publisher to topic to subscriber is direct.
 
@@ -154,7 +163,7 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
    - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, …) resolved through Compose/K8s env
    - queue publish/subscribe topic literals
-   - datastore URLs and common client constructors
+   - datastore URLs, env-var patterns, and client constructors from the open detector registry (including Qdrant and BigQuery)
 9. **Return `IngestInventory`.** No graph merging happens here.
 
 Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning.

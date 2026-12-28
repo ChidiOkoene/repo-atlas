@@ -1,0 +1,27 @@
+export {
+  classifyDatastoreNameWithDetectors,
+  classifyImageWithDetectors,
+  detectorForEnvName,
+  envNameLooksLikeDatastore,
+  getDatastoreDetector,
+  layerForDatastoreKind,
+  listDatastoreDetectors,
+  matchDatastoreDetectors,
+  registerDatastoreDetector,
+  resetDatastoreDetectorsForTests,
+  unregisterDatastoreDetector,
+  type AstMatcher,
+  type AstMatcherKind,
+  type DatastoreDetector,
+  type DatastoreMatch,
+} from "./datastores.js";
+export {
+  getEdgeType,
+  isRegisteredEdgeType,
+  listEdgeTypes,
+  protocolForEdgeKind,
+  registerEdgeType,
+  resetEdgeTypesForTests,
+  unregisterEdgeType,
+  type EdgeTypeDefinition,
+} from "./edges.js";

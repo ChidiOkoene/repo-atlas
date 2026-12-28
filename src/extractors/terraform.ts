@@ -32,6 +32,8 @@ const RESOURCE_CLASSES: Record<string, ResourceClass> = {
   aws_lambda_function: { role: "service" },
   google_sql_database_instance: { role: "datastore", datastoreKind: "postgres" },
   google_redis_instance: { role: "datastore", datastoreKind: "redis" },
+  google_bigquery_dataset: { role: "datastore", datastoreKind: "bigquery" },
+  google_bigquery_table: { role: "datastore", datastoreKind: "bigquery" },
   google_pubsub_topic: { role: "queue", queueKind: "pubsub" },
   google_pubsub_subscription: { role: "queue", queueKind: "pubsub" },
   google_cloud_run_service: { role: "service" },
