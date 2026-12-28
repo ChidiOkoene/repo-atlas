@@ -1,7 +1,7 @@
 import type { AtlasGraph, Edge, ServiceNode } from "../domain/types.js";
 import { analyzeBlastRadius } from "../graph/blast-radius.js";
 import { nodeName } from "../graph/build.js";
-import { normalizeRepoPath, pathOwnedByRepo, pathsMatch, uniqueSorted } from "../graph/paths.js";
+import { normalizeRepoPath, pathOwnedByRepo, uniqueSorted } from "../graph/paths.js";
 
 export type RiskLevel = "low" | "medium" | "high";
 
@@ -39,8 +39,8 @@ const INFRA_FILE_PATTERN =
 
 export function analyzePrImpact(graph: AtlasGraph, changedFiles: string[], graphLabel = "atlas-graph.json"): PrImpactReport {
   const files = uniqueSorted(changedFiles.map(normalizeRepoPath).filter(Boolean));
-  const evidenceIndex = collectEvidenceFiles(graph);
-  const impacts = files.map((file) => classifyChangedFile(graph, file, evidenceIndex));
+  const evidenceFilesInGraph = collectEvidencePaths(graph);
+  const impacts = files.map((file) => classifyChangedFile(graph, file, evidenceFilesInGraph));
   const unmatchedFiles = impacts.filter((item) => item.services.length === 0).map((item) => item.path);
   const touchedServices = uniqueSorted(impacts.flatMap((item) => item.services));
   const contractFiles = uniqueSorted(impacts.filter((item) => item.contractFile).map((item) => item.path));
@@ -67,11 +67,8 @@ export function analyzePrImpact(graph: AtlasGraph, changedFiles: string[], graph
     for (const name of report.queues) {
       queues.add(name);
     }
-    for (const endpoint of report.exposedContracts) {
-      contracts.add(`${serviceName}: ${endpoint.method ?? endpoint.protocol} ${endpoint.path ?? endpoint.id}`.trim());
-    }
-    for (const contract of report.consumedContracts) {
-      contracts.add(`${serviceName} consumes ${contract}`);
+    for (const line of contractLinesForService(graph, serviceName, report.exposedContracts)) {
+      contracts.add(line);
     }
   }
 
@@ -111,11 +108,11 @@ export function analyzePrImpact(graph: AtlasGraph, changedFiles: string[], graph
   };
 }
 
-function classifyChangedFile(graph: AtlasGraph, file: string, evidenceIndex: Map<string, Set<string>>): ChangedFileImpact {
-  const services = owningServices(graph, file, evidenceIndex);
+function classifyChangedFile(graph: AtlasGraph, file: string, evidencePaths: Set<string>): ChangedFileImpact {
+  const services = owningServices(graph, file);
   const contractFile = CONTRACT_FILE_PATTERN.test(file);
   const infraFile = INFRA_FILE_PATTERN.test(file);
-  const evidenceFile = [...evidenceIndex.keys()].some((evidenceFilePath) => pathsMatch(evidenceFilePath, file));
+  const evidenceFile = evidencePaths.has(file);
   const reasons: string[] = [];
   if (services.length > 0) {
     reasons.push(`owned by ${services.join(", ")}`);
@@ -141,16 +138,33 @@ function classifyChangedFile(graph: AtlasGraph, file: string, evidenceIndex: Map
   };
 }
 
-function owningServices(graph: AtlasGraph, file: string, evidenceIndex: Map<string, Set<string>>): string[] {
+function owningServices(graph: AtlasGraph, file: string): string[] {
+  const rooted = uniqueSorted(
+    graph.services.filter((service) => pathOwnedByRepo(file, service.repoPath)).map((service) => service.name),
+  );
+  if (rooted.length > 0) {
+    return rooted;
+  }
+  return servicesConfiguredBySharedFile(graph, file);
+}
+
+function servicesConfiguredBySharedFile(graph: AtlasGraph, file: string): string[] {
   const owners = new Set<string>();
   for (const service of graph.services) {
-    if (pathOwnedByRepo(file, service.repoPath) || serviceOwnsEvidence(service, file)) {
+    if (serviceOwnsExactEvidence(service, file)) {
       owners.add(service.name);
     }
   }
-  for (const [evidenceFile, serviceIds] of evidenceIndex) {
-    if (pathsMatch(evidenceFile, file)) {
-      for (const serviceId of serviceIds) {
+  if (owners.size > 0) {
+    return uniqueSorted([...owners]);
+  }
+
+  for (const edge of graph.edges) {
+    if (!edge.evidence.some((item) => normalizeRepoPath(item.file) === file)) {
+      continue;
+    }
+    for (const serviceId of servicesConfiguredByEdge(edge)) {
+      if (serviceId.startsWith("service:")) {
         owners.add(nodeName(graph, serviceId));
       }
     }
@@ -158,69 +172,107 @@ function owningServices(graph: AtlasGraph, file: string, evidenceIndex: Map<stri
   return uniqueSorted([...owners].filter((name) => graph.services.some((service) => service.name === name)));
 }
 
-function serviceOwnsEvidence(service: ServiceNode, file: string): boolean {
+function servicesConfiguredByEdge(edge: Edge): string[] {
+  switch (edge.kind) {
+    case "queue-subscribe":
+      return [edge.to];
+    case "http":
+    case "grpc":
+    case "queue-publish":
+    case "db-access":
+    case "depends-on":
+      return [edge.from];
+    default: {
+      const exhaustive: never = edge.kind;
+      return exhaustive;
+    }
+  }
+}
+
+function serviceOwnsExactEvidence(service: ServiceNode, file: string): boolean {
   return (
-    service.evidence.some((item) => pathsMatch(item.file, file)) ||
-    service.endpoints.some((endpoint) => endpoint.evidence.some((item) => pathsMatch(item.file, file)))
+    service.evidence.some((item) => normalizeRepoPath(item.file) === file) ||
+    service.endpoints.some((endpoint) => endpoint.evidence.some((item) => normalizeRepoPath(item.file) === file))
   );
 }
 
-function collectEvidenceFiles(graph: AtlasGraph): Map<string, Set<string>> {
-  const index = new Map<string, Set<string>>();
-  const add = (file: string, nodeId: string): void => {
+function collectEvidencePaths(graph: AtlasGraph): Set<string> {
+  const paths = new Set<string>();
+  const add = (file: string): void => {
     const key = normalizeRepoPath(file);
-    const current = index.get(key) ?? new Set<string>();
-    if (nodeId.startsWith("service:")) {
-      current.add(nodeId);
+    if (key) {
+      paths.add(key);
     }
-    index.set(key, current);
   };
 
   for (const service of graph.services) {
     for (const evidence of service.evidence) {
-      add(evidence.file, service.id);
+      add(evidence.file);
     }
     for (const endpoint of service.endpoints) {
       for (const evidence of endpoint.evidence) {
-        add(evidence.file, service.id);
+        add(evidence.file);
       }
     }
   }
   for (const edge of graph.edges) {
     for (const evidence of edge.evidence) {
-      add(evidence.file, edge.from);
-      add(evidence.file, edge.to);
-      addEdgeServices(graph, edge, evidence.file, index);
+      add(evidence.file);
     }
   }
-  return index;
+  for (const node of [...graph.datastores, ...graph.queues, ...graph.externals]) {
+    for (const evidence of node.evidence) {
+      add(evidence.file);
+    }
+  }
+  return paths;
 }
 
-function addEdgeServices(
+function contractLinesForService(
   graph: AtlasGraph,
-  edge: Edge,
-  file: string,
-  index: Map<string, Set<string>>,
-): void {
-  const key = normalizeRepoPath(file);
-  const current = index.get(key) ?? new Set<string>();
-  for (const nodeId of [edge.from, edge.to]) {
-    if (nodeId.startsWith("service:")) {
-      current.add(nodeId);
+  serviceName: string,
+  exposedContracts: ServiceNode["endpoints"],
+): string[] {
+  const service = graph.services.find((item) => item.name === serviceName);
+  if (!service) {
+    return [];
+  }
+  const lines: string[] = [];
+  for (const endpoint of exposedContracts) {
+    lines.push(`${serviceName} exposes ${endpoint.method ?? endpoint.protocol} ${endpoint.path ?? endpoint.id}`.trim());
+  }
+  for (const edge of graph.edges.filter((item) => item.contract)) {
+    const contract = edge.contract ?? "";
+    if (!contract) {
+      continue;
+    }
+    switch (edge.kind) {
+      case "queue-publish":
+        if (edge.from === service.id) {
+          lines.push(`${serviceName} publishes ${contract}`);
+        }
+        break;
+      case "queue-subscribe":
+        if (edge.to === service.id) {
+          lines.push(`${serviceName} subscribes ${contract}`);
+        }
+        break;
+      case "http":
+      case "grpc":
+        if (edge.from === service.id) {
+          lines.push(`${serviceName} consumes ${contract}`);
+        }
+        break;
+      case "db-access":
+      case "depends-on":
+        break;
+      default: {
+        const exhaustive: never = edge.kind;
+        return exhaustive;
+      }
     }
   }
-  if (edge.from.startsWith("queue:") || edge.to.startsWith("queue:")) {
-    const queueId = edge.from.startsWith("queue:") ? edge.from : edge.to;
-    for (const related of graph.edges.filter((item) => item.from === queueId || item.to === queueId)) {
-      if (related.from.startsWith("service:")) {
-        current.add(related.from);
-      }
-      if (related.to.startsWith("service:")) {
-        current.add(related.to);
-      }
-    }
-  }
-  index.set(key, current);
+  return lines;
 }
 
 function scoreRisk(input: {

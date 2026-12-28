@@ -112,6 +112,26 @@ describe("MCP stdio server", () => {
     expect(invalidArgs.isError).toBe(true);
     expect(JSON.stringify(invalidArgs.data)).toContain("invalid_arguments");
 
+    const arrayArgs = await client.request(12, "tools/call", { name: "list_services", arguments: ["python"] });
+    expect(arrayArgs.error).toBeUndefined();
+    expect(arrayArgs.result?.isError).toBe(true);
+    expect(JSON.stringify(arrayArgs.result)).toContain("invalid_arguments");
+
+    const stringArgs = await client.request(13, "tools/call", { name: "list_services", arguments: "python" });
+    expect(stringArgs.error).toBeUndefined();
+    expect(stringArgs.result?.isError).toBe(true);
+    expect(JSON.stringify(stringArgs.result)).toContain("invalid_arguments");
+
+    const grpcContracts = await client.callTool(14, "get_shared_contracts", { protocol: "grpc" });
+    expect(grpcContracts.isError).toBe(false);
+    const grpcData = grpcContracts.data as { http?: Array<{ path?: string }>; queues?: unknown[] };
+    expect(grpcData.http ?? []).toEqual([]);
+    expect(JSON.stringify(grpcData.http ?? [])).not.toContain("/v1/charges");
+
+    const httpContracts = await client.callTool(15, "get_shared_contracts", { protocol: "http" });
+    expect(httpContracts.isError).toBe(false);
+    expect(JSON.stringify(httpContracts.data)).toContain("/v1/charges");
+
     await client.close();
   });
 

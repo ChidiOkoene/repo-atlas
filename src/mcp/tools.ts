@@ -143,8 +143,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
 ];
 
 export function callMcpTool(graph: AtlasGraph, name: string, rawArgs: unknown): McpToolResult {
-  const args = asObject(rawArgs);
   try {
+    const args = asObject(rawArgs);
     switch (name) {
       case "list_services": {
         const language = optionalString(args, "language");

@@ -251,30 +251,32 @@ export function getSharedContracts(
   const protocol = (filters.protocol ?? filters.kind)?.trim().toLowerCase();
 
   const http = graph.services.flatMap((owner) =>
-    owner.endpoints.map((endpoint) => {
-      const consumers = uniqueSorted(
-        graph.edges
-          .filter((edge) => edge.to === owner.id && (edge.kind === "http" || edge.kind === "grpc"))
-          .map((edge) => nodeName(graph, edge.from)),
-      );
-      const item: SharedHttpContract = {
-        kind: "http",
-        serviceId: owner.id,
-        serviceName: owner.name,
-        consumers,
-        evidenceFiles: uniqueSorted(endpoint.evidence.map((evidence) => evidence.file)),
-      };
-      if (endpoint.method) {
-        item.method = endpoint.method;
-      }
-      if (endpoint.path) {
-        item.path = endpoint.path;
-      }
-      if (endpoint.operationId) {
-        item.operationId = endpoint.operationId;
-      }
-      return item;
-    }),
+    owner.endpoints
+      .filter((endpoint) => endpointMatchesProtocol(endpoint.protocol, protocol))
+      .map((endpoint) => {
+        const consumers = uniqueSorted(
+          graph.edges
+            .filter((edge) => edge.to === owner.id && (edge.kind === "http" || edge.kind === "grpc"))
+            .map((edge) => nodeName(graph, edge.from)),
+        );
+        const item: SharedHttpContract = {
+          kind: "http",
+          serviceId: owner.id,
+          serviceName: owner.name,
+          consumers,
+          evidenceFiles: uniqueSorted(endpoint.evidence.map((evidence) => evidence.file)),
+        };
+        if (endpoint.method) {
+          item.method = endpoint.method;
+        }
+        if (endpoint.path) {
+          item.path = endpoint.path;
+        }
+        if (endpoint.operationId) {
+          item.operationId = endpoint.operationId;
+        }
+        return item;
+      }),
   );
 
   const queues = graph.queues.map((queue) => {
@@ -326,16 +328,13 @@ export function getSharedContracts(
 
   return {
     http: http.filter((item) => {
-      if (protocol && protocol !== "http" && protocol !== "grpc") {
-        return false;
-      }
       if (service && item.serviceId !== service.id && !item.consumers.includes(service.name)) {
         return false;
       }
       return true;
     }),
     queues: queues.filter((item) => {
-      if (protocol && protocol !== "queue") {
+      if (protocol && protocol !== "queue" && protocol !== "event") {
         return false;
       }
       if (
@@ -684,6 +683,13 @@ function toPathEdge(edge: Edge): PathEdge {
     item.contract = edge.contract;
   }
   return item;
+}
+
+function endpointMatchesProtocol(endpointProtocol: string, requested: string | undefined): boolean {
+  if (!requested) {
+    return true;
+  }
+  return endpointProtocol === requested;
 }
 
 function formatEndpoint(endpoint: Endpoint): string {

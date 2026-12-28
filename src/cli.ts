@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFile, realpath, writeFile } from "node:fs/promises";
+import { realpathSync, statSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatWarnings } from "./domain/warnings.js";
 import { diffGraphs } from "./drift/diff.js";
@@ -185,6 +186,11 @@ async function runDrift(args: string[], io: CliIo): Promise<number> {
 }
 
 async function runMcp(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(helpText());
+    return 0;
+  }
+
   const graphFlag = flagValue(args, "--graph");
   const vaultFlag = flagValue(args, "--vault");
   if ((graphFlag && vaultFlag) || (!graphFlag && !vaultFlag)) {
@@ -214,6 +220,43 @@ async function runMcp(args: string[], io: CliIo): Promise<number> {
 }
 
 async function runPrImpact(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(helpText());
+    return 0;
+  }
+
+  const unknown = unknownPrImpactFlag(args);
+  if (unknown) {
+    io.stderr.write(`Unknown flag: ${unknown}\n${prImpactUsage()}`);
+    return 1;
+  }
+
+  const filesFlags = requiredFlagValues(args, "--files");
+  if (filesFlags.error) {
+    io.stderr.write(`${filesFlags.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const diffFlag = requiredFlagValue(args, "--diff");
+  if (diffFlag.error) {
+    io.stderr.write(`${diffFlag.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const gitRange = requiredFlagValue(args, "--git-range");
+  if (gitRange.error) {
+    io.stderr.write(`${gitRange.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const repoRootFlag = requiredFlagValue(args, "--repo-root");
+  if (repoRootFlag.error) {
+    io.stderr.write(`${repoRootFlag.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+  const outFlag = requiredFlagValue(args, "--out");
+  if (outFlag.error) {
+    io.stderr.write(`${outFlag.error}\n${prImpactUsage()}`);
+    return 1;
+  }
+
   const positional = positionalArgs(args);
   const graphPath = positional[0];
   if (!graphPath) {
@@ -221,10 +264,7 @@ async function runPrImpact(args: string[], io: CliIo): Promise<number> {
     return 1;
   }
 
-  const filesFlags = flagValues(args, "--files");
-  const diffFlag = flagValue(args, "--diff");
-  const gitRange = flagValue(args, "--git-range");
-  if (filesFlags.length === 0 && !diffFlag && !gitRange) {
+  if (filesFlags.values.length === 0 && !diffFlag.value && !gitRange.value) {
     io.stderr.write(prImpactUsage());
     return 1;
   }
@@ -245,17 +285,17 @@ async function runPrImpact(args: string[], io: CliIo): Promise<number> {
 
   const changed = new Set<string>();
   try {
-    for (const file of parseFilesFlag(filesFlags)) {
+    for (const file of parseFilesFlag(filesFlags.values)) {
       changed.add(file);
     }
-    if (diffFlag) {
-      for (const file of await readDiffFiles(diffFlag === "-" ? "-" : path.resolve(diffFlag))) {
+    if (diffFlag.value) {
+      for (const file of await readDiffFiles(diffFlag.value === "-" ? "-" : path.resolve(diffFlag.value))) {
         changed.add(file);
       }
     }
-    if (gitRange) {
-      const repoRoot = path.resolve(flagValue(args, "--repo-root") ?? process.cwd());
-      for (const file of changedFilesFromGitRange(gitRange, repoRoot)) {
+    if (gitRange.value) {
+      const repoRoot = path.resolve(repoRootFlag.value ?? process.cwd());
+      for (const file of changedFilesFromGitRange(gitRange.value, repoRoot)) {
         changed.add(file);
       }
     }
@@ -279,11 +319,14 @@ async function runPrImpact(args: string[], io: CliIo): Promise<number> {
     ? `${JSON.stringify(report, null, 2)}\n`
     : formatPrImpactMarkdown(report);
 
-  const out = flagValue(args, "--out");
-  if (out) {
-    const outAbs = path.resolve(out);
-    if (await sameFile(graphAbs, outAbs)) {
+  if (outFlag.value) {
+    const outAbs = path.resolve(outFlag.value);
+    if (sameFile(graphAbs, outAbs)) {
       io.stderr.write("Refusing to overwrite the input graph file with --out\n");
+      return 1;
+    }
+    if (diffFlag.value && diffFlag.value !== "-" && sameFile(path.resolve(diffFlag.value), outAbs)) {
+      io.stderr.write("Refusing to overwrite the --diff file with --out\n");
       return 1;
     }
     await writeFile(outAbs, rendered, "utf8");
@@ -292,16 +335,97 @@ async function runPrImpact(args: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
-async function sameFile(left: string, right: string): Promise<boolean> {
-  if (path.resolve(left) === path.resolve(right)) {
+function sameFile(left: string, right: string): boolean {
+  const leftAbs = path.resolve(left);
+  const rightAbs = path.resolve(right);
+  if (leftAbs === rightAbs) {
     return true;
   }
   try {
-    const [leftReal, rightReal] = await Promise.all([realpath(left), realpath(right)]);
-    return leftReal === rightReal;
+    if (realpathSync(leftAbs) === realpathSync(rightAbs)) {
+      return true;
+    }
+  } catch {
+    // One of the paths may not exist yet; fall through to inode comparison.
+  }
+  try {
+    const leftStat = statSync(leftAbs);
+    const rightStat = statSync(rightAbs);
+    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
   } catch {
     return false;
   }
+}
+
+const PR_IMPACT_VALUE_FLAGS = new Set(["--files", "--diff", "--git-range", "--repo-root", "--out"]);
+const PR_IMPACT_BOOLEAN_FLAGS = new Set(["--json", "--markdown", "--help", "-h"]);
+
+function unknownPrImpactFlag(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (!arg.startsWith("-") || arg === "-") {
+      continue;
+    }
+    const flag = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (PR_IMPACT_BOOLEAN_FLAGS.has(flag) || PR_IMPACT_VALUE_FLAGS.has(flag)) {
+      if (PR_IMPACT_VALUE_FLAGS.has(flag) && !arg.includes("=")) {
+        i += 1;
+      }
+      continue;
+    }
+    return flag;
+  }
+  return undefined;
+}
+
+function requiredFlagValue(args: string[], flag: string): { value?: string; error?: string } {
+  let seen = false;
+  let value: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg.startsWith(`${flag}=`)) {
+      seen = true;
+      value = arg.slice(flag.length + 1);
+      continue;
+    }
+    if (arg === flag) {
+      seen = true;
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        return { error: `Missing value for ${flag}` };
+      }
+      value = next;
+      i += 1;
+    }
+  }
+  if (seen && (!value || value.length === 0)) {
+    return { error: `Missing value for ${flag}` };
+  }
+  return value ? { value } : {};
+}
+
+function requiredFlagValues(args: string[], flag: string): { values: string[]; error?: string } {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg.startsWith(`${flag}=`)) {
+      const value = arg.slice(flag.length + 1);
+      if (!value) {
+        return { values, error: `Missing value for ${flag}` };
+      }
+      values.push(value);
+      continue;
+    }
+    if (arg === flag) {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        return { values, error: `Missing value for ${flag}` };
+      }
+      values.push(next);
+      i += 1;
+    }
+  }
+  return { values };
 }
 
 function prImpactUsage(): string {

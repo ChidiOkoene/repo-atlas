@@ -1,25 +1,46 @@
+import path from "node:path";
+
 export function normalizeRepoPath(value: string): string {
-  return value
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\//, "")
-    .replace(/^\/+/, "");
+  const posix = value.trim().replace(/\\/g, "/");
+  if (!posix) {
+    return "";
+  }
+  const normalized = path.posix.normalize(posix).replace(/^\/+/, "");
+  if (!normalized || normalized === ".") {
+    return normalized === "." ? "." : "";
+  }
+  return normalized.replace(/^\.\//, "");
 }
 
 export function pathsMatch(left: string, right: string): boolean {
   const a = normalizeRepoPath(left);
   const b = normalizeRepoPath(right);
-  if (!a || !b) {
+  if (!a || !b || a === "." || b === ".") {
+    return a === b && Boolean(a);
+  }
+  if (a === b) {
+    return true;
+  }
+  // Suffix matching is only safe when both sides include a directory segment.
+  // Bare filenames such as "openapi.yaml" must not match every service copy.
+  if (!a.includes("/") || !b.includes("/")) {
     return false;
   }
-  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+  return a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
 }
 
 export function pathOwnedByRepo(file: string, repoPath: string): boolean {
   const normalizedFile = normalizeRepoPath(file);
-  const normalizedRepo = normalizeRepoPath(repoPath);
-  if (!normalizedFile || !normalizedRepo) {
+  const rawRepo = repoPath.trim().replace(/\\/g, "/");
+  if (!normalizedFile) {
     return false;
+  }
+  if (rawRepo === "." || rawRepo === "./") {
+    return true;
+  }
+  const normalizedRepo = normalizeRepoPath(repoPath);
+  if (!normalizedRepo || normalizedRepo === ".") {
+    return normalizedRepo === ".";
   }
   return normalizedFile === normalizedRepo || normalizedFile.startsWith(`${normalizedRepo}/`);
 }

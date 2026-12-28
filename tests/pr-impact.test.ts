@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
+import { normalizeRepoPath, pathOwnedByRepo } from "../src/graph/paths.js";
 import { analyzePrImpact } from "../src/pr-impact/analyze.js";
 import { parseUnifiedDiffPaths } from "../src/pr-impact/parse.js";
 import { ingestFixture, repoRoot } from "./helpers.js";
@@ -153,6 +154,148 @@ describe("pr-impact", () => {
       ),
     ).toBe(1);
     expect(badRange.stderr).toContain("Invalid --git-range value");
+  });
+
+  it("attributes a service file only to the owning service", async () => {
+    const { graph } = await ingestFixture();
+
+    const payments = analyzePrImpact(graph, ["payments/src/server.ts"]);
+    expect(payments.touchedServices).toEqual(["payments"]);
+    expect(payments.files[0]?.services).toEqual(["payments"]);
+    expect(payments.downstreamServices).toEqual(expect.arrayContaining(["notifications"]));
+    expect(payments.contracts.some((line) => line.includes("payments publishes payment.completed"))).toBe(true);
+    expect(payments.contracts.some((line) => line.includes("payments exposes POST /v1/charges"))).toBe(true);
+    expect(payments.contracts.some((line) => line.includes("payments consumes payment.completed"))).toBe(false);
+
+    const gateway = analyzePrImpact(graph, ["gateway/src/server.ts"]);
+    expect(gateway.touchedServices).toEqual(["gateway"]);
+    expect(gateway.downstreamServices).not.toContain("gateway");
+
+    const both = analyzePrImpact(graph, ["payments/src/server.ts", "gateway/src/server.ts"]);
+    expect(both.touchedServices).toEqual(["gateway", "payments"]);
+    expect(both.downstreamServices).toEqual(expect.arrayContaining(["orders", "notifications"]));
+    expect(both.touchedServices).not.toContain("orders");
+    expect(both.touchedServices).not.toContain("notifications");
+  });
+
+  it("maps shared infra files only to services that file defines", async () => {
+    const { graph } = await ingestFixture();
+    const compose = analyzePrImpact(graph, ["docker-compose.yml"]);
+    expect(compose.touchedServices).toEqual(["gateway", "notifications", "orders", "payments"]);
+
+    const paymentsK8s = analyzePrImpact(graph, ["k8s/payments.yaml"]);
+    expect(paymentsK8s.touchedServices).toEqual(["payments"]);
+    expect(paymentsK8s.downstreamServices).toEqual(expect.arrayContaining(["notifications"]));
+  });
+
+  it("normalizes parent segments and does not suffix-match bare filenames", async () => {
+    expect(normalizeRepoPath("payments/../orders/openapi.yaml")).toBe("orders/openapi.yaml");
+    expect(normalizeRepoPath("apps/api/../web/package.json")).toBe("apps/web/package.json");
+    expect(pathOwnedByRepo("apps/web/package.json", "apps/web")).toBe(true);
+    expect(pathOwnedByRepo("apps/web/package.json", "apps/api")).toBe(false);
+    expect(pathOwnedByRepo("orders/openapi.yaml", ".")).toBe(true);
+
+    const { graph } = await ingestFixture();
+    const traversed = analyzePrImpact(graph, ["payments/../orders/openapi.yaml"]);
+    expect(traversed.changedFiles).toEqual(["orders/openapi.yaml"]);
+    expect(traversed.touchedServices).toEqual(["orders"]);
+
+    const bareOpenapi = analyzePrImpact(graph, ["openapi.yaml"]);
+    expect(bareOpenapi.touchedServices).toEqual([]);
+    expect(bareOpenapi.unmatchedFiles).toEqual(["openapi.yaml"]);
+
+    const bareServer = analyzePrImpact(graph, ["server.ts"]);
+    expect(bareServer.touchedServices).toEqual([]);
+    expect(bareServer.unmatchedFiles).toEqual(["server.ts"]);
+  });
+
+  it("unquotes quoted paths in unified diffs", () => {
+    const parsed = parseUnifiedDiffPaths(
+      ['diff --git a/payments/my spec.yaml b/payments/my spec.yaml', '--- "a/payments/my spec.yaml"', '+++ "b/payments/my spec.yaml"', "@@ -1 +1 @@"].join(
+        "\n",
+      ),
+    );
+    expect(parsed).toEqual(["payments/my spec.yaml"]);
+  });
+
+  it("refuses to overwrite the --diff file, including hard links and symlinks", async () => {
+    const { vaultDir } = await ingestFixture();
+    const graphPath = path.join(vaultDir, "atlas-graph.json");
+    const diffPath = path.join(repoRoot, "tests", "fixtures", "pr-impact.diff");
+    const originalDiff = await readFile(diffPath, "utf8");
+
+    const overwriteDiff = captureIo();
+    expect(
+      await runCli(
+        ["node", "repo-atlas", "pr-impact", graphPath, "--diff", diffPath, "--out", diffPath],
+        overwriteDiff.io,
+      ),
+    ).toBe(1);
+    expect(overwriteDiff.stderr).toContain("Refusing to overwrite the --diff file");
+    expect(await readFile(diffPath, "utf8")).toBe(originalDiff);
+
+    const hardGraph = path.join(vaultDir, "graph-hard.json");
+    await link(graphPath, hardGraph);
+    const hard = captureIo();
+    expect(
+      await runCli(
+        ["node", "repo-atlas", "pr-impact", graphPath, "--files", "notifications/src/worker.ts", "--out", hardGraph],
+        hard.io,
+      ),
+    ).toBe(1);
+    expect(hard.stderr).toContain("Refusing to overwrite the input graph file");
+    expect(await readFile(graphPath, "utf8")).toContain("service:orders");
+
+    const symlinkOut = path.join(vaultDir, "graph-link.json");
+    await symlink(graphPath, symlinkOut);
+    const linked = captureIo();
+    expect(
+      await runCli(
+        ["node", "repo-atlas", "pr-impact", graphPath, "--files", "notifications/src/worker.ts", "--out", symlinkOut],
+        linked.io,
+      ),
+    ).toBe(1);
+    expect(linked.stderr).toContain("Refusing to overwrite the input graph file");
+    expect(await readFile(graphPath, "utf8")).toContain("service:orders");
+  });
+
+  it("rejects missing --out values, unknown flags, and prints help", async () => {
+    const { vaultDir } = await ingestFixture();
+    const graphPath = path.join(vaultDir, "atlas-graph.json");
+
+    for (const argv of [
+      ["node", "repo-atlas", "pr-impact", graphPath, "--files", "orders/app/main.py", "--out"],
+      ["node", "repo-atlas", "pr-impact", graphPath, "--files", "orders/app/main.py", "--out="],
+      ["node", "repo-atlas", "pr-impact", graphPath, "--files", "orders/app/main.py", "--out", "--json"],
+    ]) {
+      const io = captureIo();
+      expect(await runCli(argv, io.io)).toBe(1);
+      expect(io.stderr).toMatch(/Missing value for --out/);
+      expect(io.stdout).toBe("");
+    }
+
+    const unknown = captureIo();
+    expect(
+      await runCli(
+        ["node", "repo-atlas", "pr-impact", graphPath, "--files", "orders/app/main.py", "--nope"],
+        unknown.io,
+      ),
+    ).toBe(1);
+    expect(unknown.stderr).toContain("Unknown flag: --nope");
+
+    for (const flag of ["--help", "-h"]) {
+      const help = captureIo();
+      expect(await runCli(["node", "repo-atlas", "pr-impact", flag], help.io)).toBe(0);
+      expect(help.stdout).toContain("repo-atlas pr-impact");
+      expect(help.stderr).toBe("");
+    }
+
+    for (const flag of ["--help", "-h"]) {
+      const help = captureIo();
+      expect(await runCli(["node", "repo-atlas", "mcp", flag], help.io)).toBe(0);
+      expect(help.stdout).toContain("repo-atlas mcp");
+      expect(help.stderr).toBe("");
+    }
   });
 });
 

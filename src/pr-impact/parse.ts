@@ -31,14 +31,14 @@ export function parseUnifiedDiffPaths(diffText: string): string[] {
     }
     const rename = line.match(/^rename (?:from|to) (.+)$/);
     if (rename?.[1]) {
-      files.push(normalizeRepoPath(rename[1]));
+      files.push(normalizeRepoPath(unquoteDiffPath(rename[1])));
       continue;
     }
-    const binary = line.match(/^Binary files (?:a\/)?(.+) and (?:b\/)?(.+) differ$/);
-    if (binary?.[1] && binary[1] !== "/dev/null") {
+    const binary = line.match(/^Binary files (.+) and (.+) differ$/);
+    if (binary?.[1] && stripDiffPrefix(binary[1]) !== "/dev/null") {
       files.push(stripDiffPrefix(binary[1]));
     }
-    if (binary?.[2] && binary[2] !== "/dev/null") {
+    if (binary?.[2] && stripDiffPrefix(binary[2]) !== "/dev/null") {
       files.push(stripDiffPrefix(binary[2]));
     }
   }
@@ -70,7 +70,21 @@ export function changedFilesFromGitRange(range: string, repoRoot: string): strin
 
 function stripDiffPrefix(value: string): string {
   const withoutTab = value.split("\t")[0] ?? value;
-  return normalizeRepoPath(withoutTab.replace(/^[ab]\//, ""));
+  const unquoted = unquoteDiffPath(withoutTab);
+  return normalizeRepoPath(unquoted.replace(/^[ab]\//, ""));
+}
+
+function unquoteDiffPath(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed
+      .slice(1, -1)
+      .replace(/\\t/g, "\t")
+      .replace(/\\n/g, "\n")
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, "\\");
+  }
+  return trimmed;
 }
 
 async function readStdin(): Promise<string> {

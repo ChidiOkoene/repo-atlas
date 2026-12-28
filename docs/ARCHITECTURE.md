@@ -232,7 +232,7 @@ Unknown tools or services return structured `isError` results and do not crash t
 
 ## PR impact
 
-`analyzePrImpact()` maps changed paths onto owning services by repo path and evidence files. It flags OpenAPI/schema/proto contract files, Compose/Kubernetes infra files, and architecture evidence files, then unions downstream blast radius across every touched service.
+`analyzePrImpact()` maps changed paths onto the service whose repo root owns the file. Evidence fallback applies only to files outside every service root, such as a shared `docker-compose.yml` or `k8s/*.yaml`, and even then only to the service(s) that file defines or configures. It flags OpenAPI/schema/proto contract files, Compose/Kubernetes infra files, and architecture evidence files, then unions downstream blast radius across every touched service.
 
 Risk is a transparent heuristic:
 
@@ -240,7 +240,7 @@ Risk is a transparent heuristic:
 - `medium` — downstream consumers, contract/infra/evidence files, or two services
 - `low` — isolated mapped files without downstream consumers
 
-Unmatched files are reported as warnings. `--out` refuses to overwrite the input graph.
+Unmatched files are reported as warnings. `--out` refuses to overwrite the input graph or a `--diff` file, including hard-link and symlink aliases.
 
 ## CLI
 
