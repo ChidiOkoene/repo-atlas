@@ -61,8 +61,11 @@ export async function isGitWorkTree(dir: string): Promise<boolean> {
   }
 }
 
-export async function isDirtyWorkTree(dir: string): Promise<boolean> {
-  const status = await gitStdout(["-C", dir, "status", "--porcelain"]);
+export async function isDirtyWorkTree(dir: string, options: { noOptionalLocks?: boolean } = {}): Promise<boolean> {
+  const args = options.noOptionalLocks
+    ? ["--no-optional-locks", "-C", dir, "status", "--porcelain"]
+    : ["-C", dir, "status", "--porcelain"];
+  const status = await gitStdout(args);
   return status.length > 0;
 }
 

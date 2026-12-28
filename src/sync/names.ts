@@ -43,6 +43,9 @@ export function assertSafeRepoName(name: string, label = "repo name"): string {
   if (trimmed.startsWith("-")) {
     throw new Error(`Invalid ${label} "${trimmed}": must not start with "-"`);
   }
+  if (trimmed.toLowerCase() === ".git") {
+    throw new Error(`Invalid ${label} "${trimmed}": reserved folder name`);
+  }
   return trimmed;
 }
 

@@ -76,10 +76,11 @@ export function parseRepoAtlasConfig(value: unknown, configPath: string): RepoAt
   const seen = new Set<string>();
   for (const [index, entry] of rec.repos.entries()) {
     const repo = parseRepoEntry(entry, index, configDir, configPath);
-    if (seen.has(repo.name)) {
+    const key = repo.name.toLowerCase();
+    if (seen.has(key)) {
       throw new Error(`Duplicate repo name "${repo.name}" in ${configPath}`);
     }
-    seen.add(repo.name);
+    seen.add(key);
     repos.push(repo);
   }
 

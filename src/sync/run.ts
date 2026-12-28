@@ -1,16 +1,16 @@
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { pathExists } from "../util/fs.js";
 import { isGitWorkTree, isDirtyWorkTree, readOriginUrl, runGit, gitStdout } from "./git.js";
 import { localPathFromUrl } from "./config.js";
-import { assertRepoDestInsideWorkspace } from "./paths.js";
+import { assertExistingRepoDestSafe, assertRepoDestInsideWorkspace, destEntryExists } from "./paths.js";
 import { redactSecrets, redactUrl } from "./redact.js";
 import type { RepoAtlasRepoConfig, SyncAction, SyncRepoPlan, SyncRepoResult } from "./types.js";
 
 export async function planRepoSync(workspace: string, repo: RepoAtlasRepoConfig): Promise<SyncRepoPlan> {
   const dest = path.resolve(workspace, repo.name);
   assertRepoDestInsideWorkspace(workspace, dest, repo.name);
-  const action: SyncAction = (await pathExists(dest)) ? "update" : "clone";
+  await assertExistingRepoDestSafe(workspace, dest, repo.name);
+  const action: SyncAction = (await destEntryExists(dest)) ? "update" : "clone";
   const plan: SyncRepoPlan = {
     name: repo.name,
     url: repo.url,
@@ -24,11 +24,16 @@ export async function planRepoSync(workspace: string, repo: RepoAtlasRepoConfig)
   return plan;
 }
 
-export async function inspectRepoPlan(plan: SyncRepoPlan): Promise<string | undefined> {
+export async function inspectRepoPlan(plan: SyncRepoPlan, dryRun = false): Promise<string | undefined> {
+  try {
+    await assertExistingRepoDestSafe(path.dirname(plan.dest), plan.dest, plan.name);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
   if (plan.action === "clone") {
     return undefined;
   }
-  return validateExistingCheckout(plan);
+  return validateExistingCheckout(plan, dryRun);
 }
 
 export async function syncRepo(plan: SyncRepoPlan, dryRun: boolean): Promise<SyncRepoResult> {
@@ -45,7 +50,7 @@ export async function syncRepo(plan: SyncRepoPlan, dryRun: boolean): Promise<Syn
   }
 
   try {
-    const problem = await inspectRepoPlan(plan);
+    const problem = await inspectRepoPlan(plan, dryRun);
     if (problem) {
       throw new Error(problem);
     }
@@ -69,19 +74,27 @@ export async function syncRepo(plan: SyncRepoPlan, dryRun: boolean): Promise<Syn
 }
 
 async function cloneRepo(plan: SyncRepoPlan): Promise<void> {
+  const createdHere = !(await destEntryExists(plan.dest));
   await mkdir(path.dirname(plan.dest), { recursive: true });
-  const args = ["clone"];
-  if (plan.depth > 0) {
-    args.push("--depth", String(plan.depth));
-  }
-  if (plan.ref && !looksLikeCommitSha(plan.ref)) {
-    args.push("--branch", plan.ref);
-  }
-  args.push("--", plan.url, plan.dest);
-  await runGit(args);
+  try {
+    const args = ["clone"];
+    if (plan.depth > 0) {
+      args.push("--depth", String(plan.depth));
+    }
+    if (plan.ref && !looksLikeCommitSha(plan.ref)) {
+      args.push("--branch", plan.ref);
+    }
+    args.push("--", plan.url, plan.dest);
+    await runGit(args);
 
-  if (plan.ref && looksLikeCommitSha(plan.ref)) {
-    await checkoutRef(plan.dest, plan.ref, plan.depth);
+    if (plan.ref && looksLikeCommitSha(plan.ref)) {
+      await checkoutRef(plan.dest, plan.ref, plan.depth);
+    }
+  } catch (error) {
+    if (createdHere) {
+      await rm(plan.dest, { recursive: true, force: true });
+    }
+    throw error;
   }
 }
 
@@ -100,15 +113,16 @@ async function updateRepo(plan: SyncRepoPlan): Promise<void> {
 }
 
 async function checkoutRef(dest: string, ref: string, depth: number): Promise<void> {
-  const remoteBranch = await tryGit(dest, ["rev-parse", "--verify", `refs/remotes/origin/${ref}`]);
-  if (remoteBranch) {
-    await checkoutAndFastForward(dest, ref);
+  if (looksLikeCommitSha(ref)) {
+    await ensureCommitAvailable(dest, ref, depth);
+    await runGit(["-C", dest, "checkout", "--detach", ref]);
+    await assertHeadMatchesRef(dest, ref);
     return;
   }
 
-  const fetched = await tryGit(dest, ["rev-parse", "--verify", "FETCH_HEAD"]);
-  if (looksLikeCommitSha(ref) && fetched) {
-    await runGit(["-C", dest, "checkout", "--detach", ref]);
+  const remoteBranch = await tryGit(dest, ["rev-parse", "--verify", `refs/remotes/origin/${ref}`]);
+  if (remoteBranch) {
+    await checkoutAndFastForward(dest, ref);
     return;
   }
 
@@ -118,15 +132,60 @@ async function checkoutRef(dest: string, ref: string, depth: number): Promise<vo
     return;
   }
 
-  if (fetched && depth >= 0) {
-    const local = await tryGit(dest, ["rev-parse", "--verify", ref]);
-    if (local) {
-      await runGit(["-C", dest, "checkout", "--detach", ref]);
-      return;
+  const local = await tryGit(dest, ["rev-parse", "--verify", ref]);
+  if (local) {
+    await runGit(["-C", dest, "checkout", "--detach", ref]);
+    return;
+  }
+
+  await ensureCommitAvailable(dest, ref, depth);
+  await runGit(["-C", dest, "checkout", "--detach", ref]);
+}
+
+async function ensureCommitAvailable(dest: string, ref: string, depth: number): Promise<void> {
+  if (await hasCommit(dest, ref)) {
+    return;
+  }
+
+  if (depth > 0) {
+    try {
+      await runGit(["-C", dest, "fetch", "--depth", String(depth), "--", "origin", ref]);
+      if (await hasCommit(dest, ref)) {
+        return;
+      }
+    } catch {
+      // Some remotes reject shallow fetches of a raw SHA; fall back to a full fetch.
     }
   }
 
-  await runGit(["-C", dest, "checkout", "--detach", ref]);
+  try {
+    await runGit(["-C", dest, "fetch", "--unshallow", "--", "origin"]);
+  } catch {
+    await runGit(["-C", dest, "fetch", "--", "origin"]);
+  }
+  if (!(await hasCommit(dest, ref))) {
+    await runGit(["-C", dest, "fetch", "--", "origin", ref]);
+  }
+  if (!(await hasCommit(dest, ref))) {
+    throw new Error(`Could not fetch requested ref ${ref} into ${dest}`);
+  }
+}
+
+async function hasCommit(dest: string, ref: string): Promise<boolean> {
+  try {
+    await runGit(["-C", dest, "cat-file", "-e", `${ref}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function assertHeadMatchesRef(dest: string, ref: string): Promise<void> {
+  const head = await gitStdout(["-C", dest, "rev-parse", "HEAD"]);
+  const resolved = await gitStdout(["-C", dest, "rev-parse", ref]);
+  if (head !== resolved) {
+    throw new Error(`Checked out ${head} in ${dest}, expected ${resolved} for ref ${ref}`);
+  }
 }
 
 async function checkoutAndFastForward(dest: string, branch: string): Promise<void> {
@@ -160,7 +219,7 @@ async function defaultRemoteBranch(dest: string): Promise<string> {
   }
 }
 
-async function validateExistingCheckout(plan: SyncRepoPlan): Promise<string | undefined> {
+async function validateExistingCheckout(plan: SyncRepoPlan, dryRun: boolean): Promise<string | undefined> {
   let info;
   try {
     info = await stat(plan.dest);
@@ -173,7 +232,7 @@ async function validateExistingCheckout(plan: SyncRepoPlan): Promise<string | un
   if (!(await isGitWorkTree(plan.dest))) {
     return `Refusing to overwrite existing non-git directory ${plan.dest}`;
   }
-  if (await isDirtyWorkTree(plan.dest)) {
+  if (await isDirtyWorkTree(plan.dest, { noOptionalLocks: dryRun })) {
     return `Refusing to update dirty working tree ${plan.dest}; commit or stash local changes first`;
   }
   const origin = await readOriginUrl(plan.dest);

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -330,6 +330,106 @@ repos:
     expect(await readFile(path.join(collideWorkspace, "gateway", "keep.txt"), "utf8")).toBe("do not delete\n");
   });
 
+  it("checks out a pinned non-tip commit SHA from a shallow file:// clone", async () => {
+    const repo = await createBareRepo({
+      "package.json": JSON.stringify({ name: "harbor-orders", version: "1.0.0" }),
+      "README.md": "orders v1\n",
+    });
+    const pinned = await git(["rev-parse", "HEAD"], repo.work);
+    await pushCommit(repo.work, { "README.md": "orders v2\n" }, "orders v2");
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-sha-"));
+    const workspace = path.join(dir, "workspace");
+    const configPath = await writeConfig(
+      dir,
+      `workspace: ${JSON.stringify(workspace)}
+repos:
+  - name: orders
+    url: ${JSON.stringify(`file://${repo.bare}`)}
+    ref: ${pinned}
+    depth: 1
+`,
+    );
+    const io = captureIo();
+    const code = await runCli(["node", "repo-atlas", "sync", "--config", configPath], io.io);
+    expect(code, io.stderr || io.stdout).toBe(0);
+    expect(await readFile(path.join(workspace, "orders", "README.md"), "utf8")).toContain("orders v1");
+    expect(await git(["rev-parse", "HEAD"], path.join(workspace, "orders"))).toBe(pinned);
+  });
+
+  it("removes a partial clone when a requested SHA cannot be checked out", async () => {
+    const repo = await createBareRepo({
+      "package.json": JSON.stringify({ name: "harbor-orders", version: "1.0.0" }),
+    });
+    const dir = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-bad-sha-"));
+    const workspace = path.join(dir, "workspace");
+    const missing = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const configPath = await writeConfig(
+      dir,
+      `workspace: ${JSON.stringify(workspace)}
+repos:
+  - name: orders
+    url: ${JSON.stringify(`file://${repo.bare}`)}
+    ref: ${missing}
+`,
+    );
+    const io = captureIo();
+    expect(await runCli(["node", "repo-atlas", "sync", "--config", configPath], io.io)).toBe(1);
+    await expect(stat(path.join(workspace, "orders"))).rejects.toThrow();
+  });
+
+  it("refuses a symlinked repo folder that escapes the workspace", async () => {
+    const repo = await createBareRepo({
+      "package.json": JSON.stringify({ name: "harbor-gateway", version: "1.0.0" }),
+      "README.md": "outside checkout\n",
+    });
+    const dir = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-symlink-"));
+    const outside = path.join(dir, "outside-gateway");
+    const workspace = path.join(dir, "workspace");
+    await mkdir(workspace, { recursive: true });
+    await git(["clone", repo.bare, outside], dir);
+    await symlink(outside, path.join(workspace, "gateway"));
+    const before = await readFile(path.join(outside, "README.md"), "utf8");
+    const configPath = await writeConfig(
+      dir,
+      `workspace: ${JSON.stringify(workspace)}
+repos:
+  - name: gateway
+    url: ${JSON.stringify(repo.bare)}
+`,
+    );
+    const io = captureIo();
+    expect(await runCli(["node", "repo-atlas", "sync", "--config", configPath], io.io)).toBe(1);
+    expect(io.stderr).toMatch(/symlink/i);
+    expect((await lstat(path.join(workspace, "gateway"))).isSymbolicLink()).toBe(true);
+    expect(await readFile(path.join(outside, "README.md"), "utf8")).toBe(before);
+  });
+
+  it("does not refresh .git/index during --dry-run", async () => {
+    const repo = await createBareRepo({
+      "package.json": JSON.stringify({ name: "harbor-gateway", version: "1.0.0" }),
+    });
+    const dir = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-dry-index-"));
+    const workspace = path.join(dir, "workspace");
+    const configPath = await writeConfig(
+      dir,
+      `workspace: ${JSON.stringify(workspace)}
+repos:
+  - name: gateway
+    url: ${JSON.stringify(repo.bare)}
+`,
+    );
+    expect(await runCli(["node", "repo-atlas", "sync", "--config", configPath], captureIo().io)).toBe(0);
+    const indexPath = path.join(workspace, "gateway", ".git", "index");
+    const old = new Date("2020-01-02T03:04:05.000Z");
+    await utimes(indexPath, old, old);
+    const before = await stat(indexPath);
+    const io = captureIo();
+    expect(await runCli(["node", "repo-atlas", "sync", "--config", configPath, "--dry-run"], io.io)).toBe(0);
+    const after = await stat(indexPath);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+  });
+
   it("redacts credentials in dry-run JSON and text output", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-redact-"));
     const configPath = await writeConfig(
@@ -337,16 +437,19 @@ repos:
       `workspace: ${JSON.stringify(path.join(dir, "workspace"))}
 repos:
   - name: gateway
-    url: https://alice:s3cret-token@git.example/harbor-market/gateway.git
+    url: https://alice:s3cret-token@git.example/harbor-market/gateway.git?token=query-secret&access_token=query-access
 `,
     );
     const jsonIo = captureIo();
     expect(await runCli(["node", "repo-atlas", "sync", "--config", configPath, "--dry-run", "--json"], jsonIo.io)).toBe(0);
     expect(jsonIo.stdout).not.toContain("s3cret-token");
-    expect(jsonIo.stdout).toContain("https://***@git.example/harbor-market/gateway.git");
+    expect(jsonIo.stdout).not.toContain("query-secret");
+    expect(jsonIo.stdout).not.toContain("query-access");
+    expect(jsonIo.stdout).toContain("https://***@git.example/harbor-market/gateway.git?token=***&access_token=***");
 
     const textIo = captureIo();
     expect(await runCli(["node", "repo-atlas", "sync", "--config", configPath, "--dry-run"], textIo.io)).toBe(0);
     expect(textIo.stdout + textIo.stderr).not.toContain("s3cret-token");
+    expect(textIo.stdout + textIo.stderr).not.toContain("query-secret");
   });
 });

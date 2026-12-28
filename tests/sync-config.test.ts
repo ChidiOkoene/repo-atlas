@@ -79,6 +79,20 @@ describe("repo-atlas config", () => {
         "/tmp/repo-atlas.yaml",
       ),
     ).toThrow(/Duplicate repo name/);
+    expect(() =>
+      parseRepoAtlasConfig(
+        {
+          repos: [
+            { name: "orders", url: "https://git.example/harbor/orders.git" },
+            { name: "Orders", url: "https://git.example/harbor/orders-copy.git" },
+          ],
+        },
+        "/tmp/repo-atlas.yaml",
+      ),
+    ).toThrow(/Duplicate repo name/);
+    expect(() =>
+      parseRepoAtlasConfig({ repos: [{ name: ".git", url: "https://git.example/harbor/git.git" }] }, "/tmp/repo-atlas.yaml"),
+    ).toThrow(/reserved folder name/);
   });
 
   it("rejects URLs and refs that start with '-'", () => {
@@ -102,6 +116,9 @@ describe("repo-atlas config", () => {
     );
     expect(redactSecrets("fatal: could not read from https://alice:s3cret-token@git.example/harbor/gateway.git")).not.toContain(
       "s3cret-token",
+    );
+    expect(redactUrl("https://git.example/harbor/gateway.git?token=s3cret-token&access_token=abc&key=k&secret=s&password=p&auth=a")).toBe(
+      "https://git.example/harbor/gateway.git?token=***&access_token=***&key=***&secret=***&password=***&auth=***",
     );
   });
 });
