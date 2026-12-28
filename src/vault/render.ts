@@ -281,7 +281,17 @@ ${renderContractMatrixTable(graph)}
 
 function renderContractMatrixTable(graph: AtlasGraph): string {
   const rows = graph.edges
-    .filter((edge) => edge.kind === "http" || edge.kind === "grpc" || edge.kind.startsWith("queue"))
+    .filter(
+      (edge) =>
+        edge.kind === "http" ||
+        edge.kind === "http-call" ||
+        edge.kind === "grpc" ||
+        edge.kind.startsWith("queue") ||
+        edge.kind === "data-read" ||
+        edge.kind === "data-write" ||
+        edge.kind === "workflow-trigger" ||
+        edge.kind === "manual-override",
+    )
     .map((edge) => {
       const evidence = edge.evidence[0];
       const evidenceText = evidence ? `${evidence.file}:${evidence.line}` : "—";

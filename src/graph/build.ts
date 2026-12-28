@@ -9,6 +9,7 @@ import type {
   QueueNode,
   RawCall,
   ServiceNode,
+  WorkspaceOverrides,
 } from "../domain/types.js";
 import {
   UniqueIdAllocator,
@@ -24,6 +25,7 @@ import {
 import { warning } from "../domain/warnings.js";
 import { layerForDatastoreKind } from "../registry/datastores.js";
 import { classifyDatastoreName, classifyQueueName, hostnameAliases } from "../util/classify.js";
+import { assignGraphLayers } from "./layers.js";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
 
@@ -86,6 +88,7 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
             name: hint.name,
             queueKind: hint.queueKind ?? classifyQueueName(hint.name),
             broker: hint.name,
+            layer: "storage",
             evidence: [hint.evidence],
           });
         }
@@ -165,8 +168,9 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
   }
 
   linkGenericDatastores(datastores, edges, warnings);
+  inferDataFlowEdges(services, edges);
 
-  return {
+  const graph: AtlasGraph = {
     version: "1",
     generatedAt: new Date().toISOString(),
     workspace: inventory.workspace,
@@ -178,6 +182,10 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     edges: [...edges.values()].sort((a, b) => a.id.localeCompare(b.id)),
     warnings,
   };
+  applyOverrides(graph, inventory.overrides);
+  assignGraphLayers(graph, inventory.overrides?.layers);
+  graph.edges = [...graph.edges].sort((a, b) => a.id.localeCompare(b.id));
+  return graph;
 }
 
 function allocateService(
@@ -283,6 +291,7 @@ function applyCall(
         kind: "queue",
         name: topic,
         queueKind: "kafka",
+        layer: "storage",
         evidence: [call.evidence],
       });
       registerAliases(aliasToNode, id, [topic], topicSlug, false);
@@ -325,7 +334,25 @@ function applyCall(
         target = id;
       }
     }
-    addEdge(edges, from, target, "db-access", undefined, call.evidence);
+    if (call.access === "read" || call.access === "write") {
+      addEdge(
+        edges,
+        from,
+        target,
+        call.access === "write" ? "data-write" : "data-read",
+        call.resource ?? call.contract,
+        call.evidence,
+        {
+          ...(call.resource ? { resource: call.resource } : {}),
+          ...(call.confidence !== undefined ? { confidence: call.confidence } : {}),
+        },
+      );
+      return;
+    }
+    addEdge(edges, from, target, "db-access", call.resource, call.evidence, {
+      ...(call.resource ? { resource: call.resource } : {}),
+      ...(call.confidence !== undefined ? { confidence: call.confidence } : {}),
+    });
     return;
   }
 
@@ -360,12 +387,17 @@ function applyCall(
     target = id;
   }
 
-  const kind = target.startsWith("datastore:")
-    ? "db-access"
-    : target.startsWith("queue:")
-      ? "depends-on"
-      : "http";
-  addEdge(edges, from, target, kind, call.contract, call.evidence);
+  const workflow = call.evidence.extractor === "workflow-trigger";
+  const kind = workflow
+    ? "workflow-trigger"
+    : target.startsWith("datastore:")
+      ? "db-access"
+      : target.startsWith("queue:")
+        ? "depends-on"
+        : "http";
+  addEdge(edges, from, target, kind, call.contract, call.evidence, {
+    ...(call.confidence !== undefined ? { confidence: call.confidence } : {}),
+  });
 }
 
 function resolveDatastoreHint(
@@ -437,6 +469,7 @@ function addEdge(
   kind: Edge["kind"],
   contract: string | undefined,
   evidence: Evidence,
+  extra?: { resource?: string; confidence?: number; inferred?: boolean },
 ): void {
   const id = edgeId(from, to, kind, contract);
   const existing = edges.get(id);
@@ -444,13 +477,159 @@ function addEdge(
     if (!existing.evidence.some((item) => item.file === evidence.file && item.line === evidence.line)) {
       existing.evidence.push(evidence);
     }
+    if (extra?.confidence !== undefined) {
+      existing.confidence = Math.max(existing.confidence ?? 0, extra.confidence);
+    }
     return;
   }
   const edge: Edge = { id, from, to, kind, evidence: [evidence] };
   if (contract) {
     edge.contract = contract;
   }
+  if (extra?.resource) {
+    edge.resource = extra.resource;
+  }
+  if (extra?.confidence !== undefined) {
+    edge.confidence = extra.confidence;
+  }
+  if (extra?.inferred) {
+    edge.inferred = true;
+  }
   edges.set(id, edge);
+}
+
+function inferDataFlowEdges(services: Map<string, ServiceNode>, edges: Map<string, Edge>): void {
+  const writes = new Map<string, Edge[]>();
+  const reads = new Map<string, Edge[]>();
+  for (const edge of edges.values()) {
+    const resource = edge.resource ?? edge.contract;
+    if (!resource || !services.has(edge.from)) {
+      continue;
+    }
+    if (edge.kind === "data-write") {
+      const list = writes.get(resource) ?? [];
+      list.push(edge);
+      writes.set(resource, list);
+    } else if (edge.kind === "data-read") {
+      const list = reads.get(resource) ?? [];
+      list.push(edge);
+      reads.set(resource, list);
+    }
+  }
+
+  for (const [resource, writeEdges] of writes) {
+    const readEdges = reads.get(resource) ?? [];
+    for (const write of writeEdges) {
+      for (const read of readEdges) {
+        if (write.from === read.from) {
+          continue;
+        }
+        const confidence = Math.min(write.confidence ?? 0.6, read.confidence ?? 0.6);
+        const evidence = write.evidence[0] ?? read.evidence[0];
+        if (!evidence) {
+          continue;
+        }
+        addEdge(edges, write.from, read.from, "data-read", `flow:${resource}`, evidence, {
+          resource,
+          confidence,
+          inferred: true,
+        });
+        const inferred = edges.get(edgeId(write.from, read.from, "data-read", `flow:${resource}`));
+        if (inferred) {
+          for (const item of read.evidence) {
+            if (!inferred.evidence.some((existing) => existing.file === item.file && existing.line === item.line)) {
+              inferred.evidence.push(item);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+function applyOverrides(graph: AtlasGraph, overrides: WorkspaceOverrides | undefined): void {
+  if (!overrides?.edges) {
+    return;
+  }
+  const resolve = (name: string): string | undefined => {
+    const service = graph.services.find(
+      (node) => node.id === name || node.name === name || node.folderName === name || node.id === `service:${name}`,
+    );
+    if (service) {
+      return service.id;
+    }
+    const datastore = graph.datastores.find((node) => node.id === name || node.name === name);
+    if (datastore) {
+      return datastore.id;
+    }
+    const queue = graph.queues.find((node) => node.id === name || node.name === name);
+    if (queue) {
+      return queue.id;
+    }
+    return undefined;
+  };
+
+  for (const remove of overrides.edges.remove ?? []) {
+    const from = resolve(remove.from);
+    const to = resolve(remove.to);
+    graph.edges = graph.edges.filter((edge) => {
+      if (!from || !to || edge.from !== from || edge.to !== to) {
+        return true;
+      }
+      if (remove.kind && edge.kind !== remove.kind) {
+        return true;
+      }
+      if (remove.contract && edge.contract !== remove.contract) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  for (const relabel of overrides.edges.relabel ?? []) {
+    const from = resolve(relabel.from);
+    const to = resolve(relabel.to);
+    for (const edge of graph.edges) {
+      if (!from || !to || edge.from !== from || edge.to !== to) {
+        continue;
+      }
+      if (relabel.kind && edge.kind !== relabel.kind) {
+        continue;
+      }
+      edge.kind = relabel.newKind ?? "manual-override";
+      if (relabel.newFrom) {
+        edge.from = resolve(relabel.newFrom) ?? edge.from;
+      }
+      if (relabel.newTo) {
+        edge.to = resolve(relabel.newTo) ?? edge.to;
+      }
+      if (relabel.resource) {
+        edge.resource = relabel.resource;
+      }
+      edge.id = edgeId(edge.from, edge.to, edge.kind, edge.contract);
+    }
+  }
+
+  for (const add of overrides.edges.add ?? []) {
+    const from = resolve(add.from);
+    const to = resolve(add.to);
+    if (!from || !to) {
+      graph.warnings.push(warning("override-unresolved", `Could not add override edge ${add.from} -> ${add.to}`));
+      continue;
+    }
+    const evidence: Evidence = {
+      file: "repo-atlas.yaml",
+      line: 1,
+      snippet: `override ${add.from} -> ${add.to}`,
+      extractor: "manual-override",
+    };
+    const edgeMap = new Map(graph.edges.map((edge) => [edge.id, edge]));
+    addEdge(edgeMap, from, to, add.kind || "manual-override", add.contract, evidence, {
+      ...(add.resource ? { resource: add.resource } : {}),
+      confidence: add.confidence ?? 1,
+    });
+    graph.edges = [...edgeMap.values()];
+  }
 }
 
 function edgeKindForTarget(target: string): Edge["kind"] {

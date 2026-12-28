@@ -158,13 +158,15 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 5. **Parse Terraform** (`.tf`) across the workspace with a linear brace scanner. Datastore, queue/topic, and matched service resources become infra hints with `file:line` evidence.
 6. **Parse OpenAPI** (`openapi.yaml` / `swagger.json`, …) inside each repo into endpoints.
 7. **Parse Protobuf** (`.proto`) into gRPC endpoints (`Service/Method`) and **GraphQL** (`.graphql`, `.gql`) into Query/Mutation/Subscription fields, including `extend type` roots.
-8. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
+8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges. Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
+9. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
    - HTTP clients (`fetch`, `axios`, `httpx`, `requests`)
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
    - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, …) resolved through Compose/K8s env
    - queue publish/subscribe topic literals
    - datastore URLs, env-var patterns, and client constructors from the open detector registry (including Qdrant and BigQuery)
-9. **Return `IngestInventory`.** No graph merging happens here.
+10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence.
+11. **Return `IngestInventory`.** No graph merging happens here.
 
 Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning.
 
@@ -180,6 +182,9 @@ Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.
 4. Convert `depends_on` and env host references into edges.
 5. Convert source calls into typed edges, creating topic or external nodes when needed.
 6. Deduplicate edges by `(from, to, kind, contract)` and accumulate evidence.
+7. Infer a data edge from service A to service B when A writes a resource that B reads. Record `confidence`, `resource`, `inferred: true`, and combined evidence.
+8. Apply workspace `repo-atlas.yaml` overrides that add, remove, or relabel edges and layers.
+9. Assign layers: ingestion, processing, storage, serving.
 
 Alias resolution prefers exact hostnames, then the first DNS label, then slug form. That is enough for Compose DNS names and simple cluster DNS, and it is not a full service-mesh identity system. Queue and topic names keep their dotted identity (`order.created` stays distinct from `order.cancelled`) and are not collapsed onto a shared prefix alias.
 
@@ -196,7 +201,7 @@ Alias resolution prefers exact hostnames, then the first DNS label, then slug fo
 - `services/<name>/DEPENDENCIES.md` — edges with evidence plus the CLI blast-radius report
 - `services/<name>/FIRST-WEEK-GUIDE.md` — ownership, blast radius, local setup by language, key flow, safe starter areas, day-by-day plan
 
-The vault is intentionally plain Markdown so it can live in Git or Obsidian. Diagrams are Mermaid, not a custom renderer. Mermaid output deduplicates parallel edges and caps rendered edges below Mermaid's 500-edge limit, with a note pointing at `DEPENDENCIES.md` or `atlas-graph.json` when truncated.
+The vault is intentionally plain Markdown so it can live in Git or Obsidian. Diagrams are Mermaid, not a custom renderer. The container diagram and HTML explorer lay nodes out from top to bottom: ingestion, processing, storage, serving. Mermaid output deduplicates parallel edges and caps rendered edges below Mermaid's 500-edge limit, with a note pointing at `DEPENDENCIES.md` or `atlas-graph.json` when truncated.
 
 On re-ingest, vault writing loads the previous graph before overwrite, records managed service folders in `.repo-atlas-manifest.json`, and prunes only folders RepoAtlas previously generated. User-authored folders under `services/` are left in place.
 
@@ -296,3 +301,12 @@ repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--base-r
 - Should generated first-week guides be overwritten on every ingest, or merged with human edits?
 
 Until those are decided, the graph schema stays small, the CLI stays local, and the docs stay honest about heuristic extraction.
+
+## What is not detected
+
+- Runtime traces, sampled queries, and warehouse audit logs
+- Resource names assembled dynamically or hidden behind custom repository wrappers
+- Full dbt macro expansion, snapshots, and seed loads
+- Workflow connectors that do not expose a URL or job name in YAML
+- Object-store layouts, Elasticsearch, and other engines until a detector is registered
+- Perfect layer labels for services whose names do not match the ingestion/processing/serving heuristics

@@ -3,6 +3,7 @@ import type { DiscoveredRepo, Language, PackageManager, PythonInstall, Workspace
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { languageFromManifest, refineJsLanguage } from "../util/classify.js";
 import { isInside, listDirEntries, pathExists, readText } from "../util/fs.js";
+import { readWorkspaceOverrides } from "./overrides.js";
 import { asRecord, asStringArray, tryParseJson, tryParseYamlDocument } from "./yaml.js";
 
 const MANIFESTS = [
@@ -15,6 +16,8 @@ const MANIFESTS = [
   "build.gradle.kts",
   "Cargo.toml",
   "Dockerfile",
+  "dbt_project.yml",
+  "dbt_project.yaml",
 ] as const;
 
 const INFRA_DIRS = new Set(["k8s", "kubernetes", "manifests", "deploy", "infra"]);
@@ -29,23 +32,31 @@ export async function readWorkspaceConfig(
   workspace: string,
   warnings: IngestWarning[],
 ): Promise<WorkspaceConfig> {
+  const overrides = await readWorkspaceOverrides(workspace, warnings);
+  const config: WorkspaceConfig = {};
+  if (overrides) {
+    config.overrides = overrides;
+  }
+
   const configPath = path.join(workspace, "atlas.config.json");
   if (!(await pathExists(configPath))) {
-    return {};
+    return config;
   }
   const raw = await readText(configPath);
   const parsed = tryParseJson(raw);
   if (parsed.error) {
     warnings.push(warning("config-parse", `Could not parse atlas.config.json: ${parsed.error}`, "atlas.config.json"));
-    return {};
+    return config;
   }
   const rec = asRecord(parsed.value);
   if (!rec) {
     warnings.push(warning("config-parse", "atlas.config.json must be a JSON object", "atlas.config.json"));
-    return {};
+    return config;
   }
-  const firm = typeof rec.firm === "string" ? rec.firm : undefined;
-  return firm ? { firm } : {};
+  if (typeof rec.firm === "string") {
+    config.firm = rec.firm;
+  }
+  return config;
 }
 
 export async function discoverRepos(workspace: string): Promise<DiscoverResult> {
@@ -377,6 +388,8 @@ async function readRepoName(
     case "build.gradle.kts":
     case "requirements.txt":
     case "Dockerfile":
+    case "dbt_project.yml":
+    case "dbt_project.yaml":
       return fallback;
     default: {
       const exhaustive: never = manifest;

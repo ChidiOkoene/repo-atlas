@@ -66,6 +66,7 @@ export interface ServiceNode {
   pythonInstall?: PythonInstall;
   ports: number[];
   endpoints: Endpoint[];
+  layer?: DataLayer;
   evidence: Evidence[];
 }
 
@@ -84,6 +85,7 @@ export interface QueueNode {
   name: string;
   queueKind: QueueKind;
   broker?: string;
+  layer?: DataLayer;
   evidence: Evidence[];
 }
 
@@ -102,6 +104,9 @@ export interface Edge {
   to: string;
   kind: EdgeKind;
   contract?: string;
+  resource?: string;
+  confidence?: number;
+  inferred?: boolean;
   evidence: Evidence[];
 }
 
@@ -213,8 +218,38 @@ export interface BlastRadiusReport {
   fileFilterMatched: boolean;
 }
 
+export interface EdgeOverrideRef {
+  from: string;
+  to: string;
+  kind?: EdgeKind;
+  contract?: string;
+}
+
+export interface EdgeOverrideAdd extends EdgeOverrideRef {
+  kind: EdgeKind;
+  resource?: string;
+  confidence?: number;
+}
+
+export interface EdgeOverrideRelabel extends EdgeOverrideRef {
+  newKind?: EdgeKind;
+  newFrom?: string;
+  newTo?: string;
+  resource?: string;
+}
+
+export interface WorkspaceOverrides {
+  edges?: {
+    add?: EdgeOverrideAdd[];
+    remove?: EdgeOverrideRef[];
+    relabel?: EdgeOverrideRelabel[];
+  };
+  layers?: Record<string, DataLayer>;
+}
+
 export interface WorkspaceConfig {
   firm?: string;
+  overrides?: WorkspaceOverrides;
 }
 
 export interface DiscoveredRepo {
@@ -245,6 +280,9 @@ export interface RawCall {
   method?: string;
   path?: string;
   contract?: string;
+  access?: "read" | "write";
+  resource?: string;
+  confidence?: number;
   evidence: Evidence;
 }
 
@@ -258,5 +296,6 @@ export interface IngestInventory {
   envByService: Record<string, Record<string, string>>;
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
+  overrides?: WorkspaceOverrides;
   warnings: IngestWarning[];
 }
