@@ -30,7 +30,18 @@ export async function writeVault(graph: AtlasGraph, outDir: string): Promise<Dri
   await mkdir(servicesRoot, { recursive: true });
 
   const previous = await loadPreviousVaultState(outDir);
-  const drift = previous.graph ? diffGraphs(previous.graph, graph) : baselineDriftReport();
+  if (previous.unreadable) {
+    graph.warnings.push(
+      warning(
+        "previous-graph-unreadable",
+        "Previous atlas-graph.json could not be parsed or validated; started a fresh drift baseline",
+        "atlas-graph.json",
+      ),
+    );
+  }
+  const drift = previous.graph
+    ? diffGraphs(previous.graph, graph)
+    : baselineDriftReport(previous.unreadable);
 
   await writeFile(path.join(outDir, "atlas-graph.json"), `${JSON.stringify(graph, null, 2)}\n`, "utf8");
   await writeFile(path.join(outDir, "README.md"), renderFirmIndex(graph), "utf8");
@@ -63,7 +74,7 @@ export async function writeVault(graph: AtlasGraph, outDir: string): Promise<Dri
 
 async function loadPreviousVaultState(
   outDir: string,
-): Promise<{ graph?: AtlasGraph; managedFolders: Set<string> }> {
+): Promise<{ graph?: AtlasGraph; managedFolders: Set<string>; unreadable: boolean }> {
   const managedFolders = new Set<string>();
   const manifest = await readManifest(path.join(outDir, MANIFEST_NAME));
   if (manifest) {
@@ -74,21 +85,21 @@ async function loadPreviousVaultState(
 
   const graphPath = path.join(outDir, "atlas-graph.json");
   if (!(await pathExists(graphPath))) {
-    return { managedFolders };
+    return { managedFolders, unreadable: false };
   }
   try {
     const parsed = JSON.parse(await readFile(graphPath, "utf8")) as unknown;
     if (!isAtlasGraph(parsed)) {
-      return { managedFolders };
+      return { managedFolders, unreadable: true };
     }
     if (managedFolders.size === 0) {
       for (const service of parsed.services) {
         managedFolders.add(service.folderName || safeFolderName(service.name).folder);
       }
     }
-    return { graph: parsed, managedFolders };
+    return { graph: parsed, managedFolders, unreadable: false };
   } catch {
-    return { managedFolders };
+    return { managedFolders, unreadable: true };
   }
 }
 

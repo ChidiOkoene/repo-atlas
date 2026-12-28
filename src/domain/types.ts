@@ -126,6 +126,15 @@ export interface DriftEdgeRef {
   evidencePaths: string[];
 }
 
+export interface DriftEndpointRef {
+  id: string;
+  serviceId: string;
+  serviceName: string;
+  protocol: Protocol;
+  method?: string;
+  path?: string;
+}
+
 export interface BlastRadiusDrift {
   serviceId: string;
   serviceName: string;
@@ -146,12 +155,15 @@ export interface DriftSummary {
   removedExternals: number;
   addedEdges: number;
   removedEdges: number;
+  endpointsAdded: number;
+  endpointsRemoved: number;
   blastRadiusChanges: number;
 }
 
 export interface DriftReport {
   hasDrift: boolean;
   baseline: boolean;
+  previousGraphUnreadable: boolean;
   summary: DriftSummary;
   addedServices: DriftNodeRef[];
   removedServices: DriftNodeRef[];
@@ -163,6 +175,8 @@ export interface DriftReport {
   removedExternals: DriftNodeRef[];
   addedEdges: DriftEdgeRef[];
   removedEdges: DriftEdgeRef[];
+  endpointsAdded: DriftEndpointRef[];
+  endpointsRemoved: DriftEndpointRef[];
   blastRadiusChanges: BlastRadiusDrift[];
 }
 

@@ -65,7 +65,11 @@ function emptyGraph(overrides: Partial<AtlasGraph> = {}): AtlasGraph {
   };
 }
 
-function service(id: string, name: string): AtlasGraph["services"][number] {
+function service(
+  id: string,
+  name: string,
+  endpoints: AtlasGraph["services"][number]["endpoints"] = [],
+): AtlasGraph["services"][number] {
   return {
     id,
     kind: "service",
@@ -74,7 +78,22 @@ function service(id: string, name: string): AtlasGraph["services"][number] {
     repoPath: name,
     language: "typescript",
     ports: [],
-    endpoints: [],
+    endpoints,
+    evidence: [],
+  };
+}
+
+function endpoint(
+  serviceId: string,
+  method: string,
+  pathName: string,
+): AtlasGraph["services"][number]["endpoints"][number] {
+  return {
+    id: `endpoint:${serviceId.replace("service:", "")}:http:${method}:${pathName}`,
+    serviceId,
+    protocol: "http",
+    method,
+    path: pathName,
     evidence: [],
   };
 }
@@ -189,6 +208,31 @@ describe("drift engine", () => {
     expect(report.removedEdges[0]?.contract).toBe("POST /v1/charges");
     expect(report.removedEdges[0]?.evidencePaths).toEqual(["orders/app/clients.py:12"]);
   });
+
+  it("detects added and removed endpoints on an existing service", () => {
+    const previous = emptyGraph({
+      services: [
+        service("service:orders", "orders", [
+          endpoint("service:orders", "GET", "/v1/orders"),
+          endpoint("service:orders", "POST", "/v1/orders"),
+        ]),
+      ],
+    });
+    const next = emptyGraph({
+      services: [
+        service("service:orders", "orders", [
+          endpoint("service:orders", "GET", "/v1/orders"),
+          endpoint("service:orders", "GET", "/v1/orders/{id}"),
+        ]),
+      ],
+    });
+    const report = diffGraphs(previous, next);
+    expect(report.hasDrift).toBe(true);
+    expect(report.endpointsAdded.map((item) => item.path)).toEqual(["/v1/orders/{id}"]);
+    expect(report.endpointsRemoved.map((item) => item.path)).toEqual(["/v1/orders"]);
+    expect(report.summary.endpointsAdded).toBe(1);
+    expect(report.summary.endpointsRemoved).toBe(1);
+  });
 });
 
 describe("drift CLI", () => {
@@ -231,6 +275,34 @@ describe("drift CLI", () => {
     expect(await runCli(["node", "repo-atlas", "drift", bad, good], io.io)).toBe(1);
     expect(io.stderr).toContain("Invalid old graph JSON");
   });
+
+  it("requires a path for --out and refuses to overwrite an input graph", async () => {
+    const dir = await tempDir("atlas-drift-out-");
+    const oldGraph = emptyGraph({ services: [service("service:orders", "orders")] });
+    const newGraph = emptyGraph({
+      services: [service("service:orders", "orders"), service("service:payments", "payments")],
+    });
+    const oldPath = path.join(dir, "old.json");
+    const newPath = path.join(dir, "new.json");
+    const oldText = `${JSON.stringify(oldGraph, null, 2)}\n`;
+    const newText = `${JSON.stringify(newGraph, null, 2)}\n`;
+    await writeFile(oldPath, oldText, "utf8");
+    await writeFile(newPath, newText, "utf8");
+
+    const missingIo = captureIo();
+    expect(await runCli(["node", "repo-atlas", "drift", oldPath, newPath, "--out"], missingIo.io)).toBe(1);
+    expect(missingIo.stderr).toContain("Missing path for --out");
+
+    const overwriteOld = captureIo();
+    expect(await runCli(["node", "repo-atlas", "drift", oldPath, newPath, "--out", oldPath], overwriteOld.io)).toBe(1);
+    expect(overwriteOld.stderr).toContain("Refusing to write --out onto an input graph path");
+    expect(await readFile(oldPath, "utf8")).toBe(oldText);
+
+    const overwriteNew = captureIo();
+    expect(await runCli(["node", "repo-atlas", "drift", oldPath, newPath, `--out=${newPath}`], overwriteNew.io)).toBe(1);
+    expect(overwriteNew.stderr).toContain("Refusing to write --out onto an input graph path");
+    expect(await readFile(newPath, "utf8")).toBe(newText);
+  });
 });
 
 describe("automatic drift on re-ingest", () => {
@@ -259,6 +331,26 @@ describe("automatic drift on re-ingest", () => {
     expect(drift).toContain("service:notifications");
     expect(second.stdout).toContain("Architecture drift detected");
   });
+
+  it("warns and starts a fresh baseline when the previous atlas-graph.json is unreadable", async () => {
+    const workspace = await tempDir("atlas-drift-corrupt-ws-");
+    await writeTree(workspace, {
+      "orders/package.json": JSON.stringify({ name: "orders" }),
+    });
+    const out = await tempDir("atlas-drift-corrupt-out-");
+    expect(await runCli(["node", "repo-atlas", "ingest", workspace, "--out", out], captureIo().io)).toBe(0);
+
+    await writeFile(path.join(out, "atlas-graph.json"), "{not json", "utf8");
+    const io = captureIo();
+    expect(await runCli(["node", "repo-atlas", "ingest", workspace, "--out", out], io.io)).toBe(0);
+    expect(io.stderr).toContain("previous-graph-unreadable");
+    expect(io.stdout).toContain("unreadable");
+    const drift = await readFile(path.join(out, "DRIFT.md"), "utf8");
+    expect(drift).toContain("previous `atlas-graph.json` was unreadable");
+    expect(drift).toContain("fresh baseline was started");
+    expect(drift).not.toContain("No previous `atlas-graph.json` was present");
+    expect(await readFile(path.join(out, "README.md"), "utf8")).toContain("previous-graph-unreadable");
+  });
 });
 
 describe("writeVault drift helper", () => {
@@ -274,5 +366,27 @@ describe("writeVault drift helper", () => {
     const second = await writeVault(graph, out);
     expect(second.baseline).toBe(false);
     expect(second.hasDrift).toBe(false);
+  });
+
+  it("renders endpoint drift in DRIFT.md", async () => {
+    const previous = emptyGraph({
+      services: [service("service:orders", "orders", [endpoint("service:orders", "GET", "/health")])],
+    });
+    const next = emptyGraph({
+      services: [
+        service("service:orders", "orders", [
+          endpoint("service:orders", "GET", "/health"),
+          endpoint("service:orders", "POST", "/v1/orders"),
+        ]),
+      ],
+    });
+    const out = await tempDir("atlas-drift-endpoints-");
+    await writeVault(previous, out);
+    const report = await writeVault(next, out);
+    expect(report.hasDrift).toBe(true);
+    expect(report.endpointsAdded).toHaveLength(1);
+    const drift = await readFile(path.join(out, "DRIFT.md"), "utf8");
+    expect(drift).toContain("Added endpoints");
+    expect(drift).toContain("/v1/orders");
   });
 });

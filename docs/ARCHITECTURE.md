@@ -1,13 +1,13 @@
 # RepoAtlas architecture
 
-This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors.
+This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 2b adds a read-only MCP stdio server, PR-diff blast-radius analysis, and GitHub Actions CI. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors.
 
 RepoAtlas is a **local, static, multi-repo architecture compiler**. It reads a workspace of service repositories plus shared infrastructure configs and writes two artifacts:
 
 1. `atlas-graph.json` — a normalized graph for CLIs, tests, and later agent/MCP adapters
 2. A Markdown vault — ARDs, diagrams, and per-service onboarding guides for humans
 
-The current CLI does not run services, collect traces, host a server, or keep a long-lived architecture database. Drift is computed from two graph snapshots on disk.
+The current CLI does not run the scanned services, collect traces, or keep a long-lived architecture database. Drift is computed from two graph snapshots on disk. The MCP server is a local stdio process over an existing `atlas-graph.json`; it is not a hosted multi-tenant service.
 
 ## Component boundaries
 
@@ -34,17 +34,24 @@ workspace directory
           │                          │                           │
           ▼                          ▼                           ▼
    Markdown vault              CLI text / JSON              DRIFT.md / JSON
+          │
+          ├──────────────► MCP stdio tools
+          │
+          └──────────────► PR impact Markdown / JSON
 ```
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, and `drift`, call the pipeline, write files or print reports |
+| CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, `drift`, `mcp`, and `pr-impact` |
 | Domain model | `src/domain/` | Shared types and stable IDs |
 | Ingestion | `src/ingest/` | Workspace discovery and deterministic extractors |
 | Contract extractors | `src/extractors/` | Linear-time Protobuf/gRPC, GraphQL, and Terraform parsers |
 | Graph builder | `src/graph/build.ts` | Normalize inventory into `AtlasGraph` |
 | Blast radius | `src/graph/blast-radius.ts` | Service-level impact query over a graph |
+| Graph queries | `src/graph/query.ts` | Read-only service, path, contract, and search queries |
 | Drift detector | `src/drift/` | Compare two `AtlasGraph` snapshots and emit a `DriftReport` |
+| MCP server | `src/mcp/` | Stdio JSON-RPC tools over a loaded graph |
+| PR impact | `src/pr-impact/` | Map changed files or a diff onto services and downstream consumers |
 | Vault renderer | `src/vault/` | Mermaid diagrams and Markdown vault pages |
 
 The public library surface is `src/index.ts`. The CLI is a thin adapter over that surface.
@@ -116,7 +123,7 @@ Queue subscribe edges are stored as `topic → service` so a walk from publisher
 
 ### DriftEvent / DriftReport
 
-`DriftEvent` remains in the domain model (`added` / `removed` / `changed` against a node or edge id). Milestone 2a computes a structured `DriftReport` by comparing two `AtlasGraph` snapshots: added and removed services, datastores, queues/topics, external APIs, and edges/contracts, plus blast-radius count changes for services present in both graphs.
+`DriftEvent` remains in the domain model (`added` / `removed` / `changed` against a node or edge id). Milestone 2a computes a structured `DriftReport` by comparing two `AtlasGraph` snapshots: added and removed services, datastores, queues/topics, external APIs, edges/contracts, and endpoints on services present in both graphs, plus blast-radius count changes for those services.
 
 ### AtlasGraph
 
@@ -194,13 +201,13 @@ First-week guides are generated from the graph. They are a starting point for a 
 - **Exposed contracts:** OpenAPI, gRPC, and GraphQL endpoints owned by the service
 - **Evidence files:** files attached to incident edges
 
-If `--files` is provided, incident edges are filtered to those whose evidence intersects the file list. If the filter matches nothing, Milestone 1 falls back to the unfiltered service report rather than returning an empty blast radius.
+If `--files` is provided, incident edges are filtered to those whose evidence intersects the file list. If the filter matches nothing, the report keeps the service-level neighbor lists and returns an empty filtered edge set.
 
-This is service-level analysis. It is not yet a GitHub PR check and does not parse a unified diff.
+This remains a service-level query. PR-wide file mapping lives in `pr-impact`.
 
 ## Drift detector
 
-`diffGraphs(previous, next)` in `src/drift/diff.ts` compares node ids and edge ids. It ignores `generatedAt` and workspace path so a no-op re-ingest is clean. Evidence paths from added or removed edges are copied into the report.
+`diffGraphs(previous, next)` in `src/drift/diff.ts` compares node ids, edge ids, and endpoint ids on services that exist in both snapshots. It ignores `generatedAt` and workspace path so a no-op re-ingest is clean. Evidence paths from added or removed edges are copied into the report. If a vault already has `atlas-graph.json` but that file cannot be parsed or validated, ingest emits a `previous-graph-unreadable` warning and `DRIFT.md` records that a fresh baseline was started.
 
 `repo-atlas ingest` writes `DRIFT.md` on every run. The standalone command is:
 
@@ -208,21 +215,36 @@ This is service-level analysis. It is not yet a GitHub PR check and does not par
 repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
 ```
 
-`--fail-on-drift` exits 2 when `hasDrift` is true. Invalid graph files produce a clear error and exit 1.
+`--fail-on-drift` exits 2 when `hasDrift` is true. Invalid graph files produce a clear error and exit 1. `--out` requires a path and is refused when it resolves to either input graph file.
 
 ## MCP / agent interface
 
-The current agent surface is the graph JSON and the library exports in `src/index.ts`:
+`repo-atlas mcp --graph <atlas-graph.json>` (or `--vault <dir>`) starts a read-only stdio MCP server. Stdout is reserved for newline-delimited JSON-RPC. Startup failures go to stderr.
 
-- `ingestWorkspace`
-- `buildGraph`
-- `analyzeBlastRadius`
-- `diffGraphs`
-- `writeVault`
+Tools:
 
-A later MCP server can wrap those functions as tools (`ingest_workspace`, `get_graph`, `blast_radius`, `diff_graphs`, `get_service_vault`) without changing the graph schema. No MCP transport is implemented yet.
+- `list_services`
+- `get_service_overview`
+- `get_blast_radius`
+- `trace_path`
+- `get_shared_contracts`
+- `search_architecture`
 
-`atlas-graph.json` is the portable interchange format. Agents should treat evidence as mandatory when proposing code changes.
+Unknown tools or services return structured `isError` results and do not crash the server loop. The server does not ingest, write vaults, or mutate the graph.
+
+`atlas-graph.json` remains the portable interchange format. Agents should treat evidence as mandatory when proposing code changes.
+
+## PR impact
+
+`analyzePrImpact()` maps changed paths onto the service whose repo root owns the file. Evidence fallback applies only to files outside every service root, such as a shared `docker-compose.yml` or `k8s/*.yaml`, and even then only to the service(s) that file defines or configures. It flags OpenAPI/schema/proto contract files, Compose/Kubernetes infra files, and architecture evidence files, then unions downstream blast radius across every touched service.
+
+Risk is a transparent heuristic:
+
+- `high` — contract/infra or multi-service changes with downstream consumers, or three or more services
+- `medium` — downstream consumers, contract/infra/evidence files, or two services
+- `low` — isolated mapped files without downstream consumers
+
+Unmatched files are reported as warnings. `--out` refuses to overwrite the input graph or a `--diff` file, including hard-link and symlink aliases.
 
 ## CLI
 
@@ -230,9 +252,12 @@ A later MCP server can wrap those functions as tools (`ingest_workspace`, `get_g
 repo-atlas ingest <workspace> --out <vault>
 repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
 repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
+repo-atlas mcp --graph <atlas-graph.json>
+repo-atlas mcp --vault <vault-dir>
+repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
 ```
 
-`ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius` and `drift` read graph JSON; they do not re-scan the workspace.
+`ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius`, `drift`, `mcp`, and `pr-impact` read graph JSON; they do not re-scan the workspace.
 
 ## Key tradeoffs
 
@@ -241,14 +266,15 @@ repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [
 3. **Single JSON snapshot over a database.** Graphs are files. That keeps the vault portable and makes tests easy. It postpones incremental indexing.
 4. **Generated onboarding docs over hand-authored ARDs.** Generation guarantees coverage and evidence links. Humans still need to edit tone, ownership, and operational nuance.
 5. **Broker and topic as the same node kind.** Simpler Milestone 1 schema; weaker for "which cluster owns this topic?" questions.
-6. **Library + CLI, no server.** Agents can shell out or import the package. There is no authn, tenancy, or UI.
+6. **Library + CLI, plus a local MCP stdio adapter.** Agents can shell out, import the package, or attach the read-only MCP server. There is no authn, tenancy, or UI.
 
 ## Open decisions
 
 - Should topic nodes be distinct from broker nodes in graph v2?
 - Should service identity come from deploy names, repo names, or an explicit `atlas.config.json` map?
 - Should later drift milestones store a longer vault history than the previous `atlas-graph.json` snapshot?
-- What is the MCP tool schema, and should blast radius accept a Git diff as a first-class input?
+- Should a later MCP milestone add write tools such as re-ingest, or stay read-only?
+- Should PR impact become a GitHub Check with SARIF or Checks API output?
 - How far should Terraform, protobuf, and GraphQL extractors go before a plugin model is required?
 - Should generated first-week guides be overwritten on every ingest, or merged with human edits?
 
