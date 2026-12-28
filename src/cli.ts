@@ -83,7 +83,9 @@ async function runIngest(args: string[], io: CliIo): Promise<number> {
   io.stdout.write(
     `Wrote vault for ${graph.firm} to ${outAbs} (${graph.services.length} services, ${graph.edges.length} edges)\n`,
   );
-  if (drift.baseline) {
+  if (drift.baseline && drift.previousGraphUnreadable) {
+    io.stdout.write("Previous atlas-graph.json was unreadable; started a fresh drift baseline and wrote DRIFT.md\n");
+  } else if (drift.baseline) {
     io.stdout.write("Drift baseline established; wrote DRIFT.md\n");
   } else if (drift.hasDrift) {
     io.stdout.write("Architecture drift detected; wrote DRIFT.md\n");
@@ -156,7 +158,21 @@ async function runDrift(args: string[], io: CliIo): Promise<number> {
   }
 
   const report = diffGraphs(previous, next);
+  const outFlagPresent = args.includes("--out") || args.some((arg) => arg.startsWith("--out="));
   const out = flagValue(args, "--out");
+  if (outFlagPresent && (!out || out.startsWith("-"))) {
+    io.stderr.write("Missing path for --out. Usage: repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]\n");
+    return 1;
+  }
+  if (out) {
+    const outAbs = path.resolve(out);
+    const oldAbs = path.resolve(oldPath);
+    const newAbs = path.resolve(newPath);
+    if (outAbs === oldAbs || outAbs === newAbs) {
+      io.stderr.write("Refusing to write --out onto an input graph path.\n");
+      return 1;
+    }
+  }
   if (args.includes("--json")) {
     io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else if (!out) {

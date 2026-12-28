@@ -115,7 +115,7 @@ Queue subscribe edges are stored as `topic → service` so a walk from publisher
 
 ### DriftEvent / DriftReport
 
-`DriftEvent` remains in the domain model (`added` / `removed` / `changed` against a node or edge id). Milestone 2a computes a structured `DriftReport` by comparing two `AtlasGraph` snapshots: added and removed services, datastores, queues/topics, external APIs, and edges/contracts, plus blast-radius count changes for services present in both graphs.
+`DriftEvent` remains in the domain model (`added` / `removed` / `changed` against a node or edge id). Milestone 2a computes a structured `DriftReport` by comparing two `AtlasGraph` snapshots: added and removed services, datastores, queues/topics, external APIs, edges/contracts, and endpoints on services present in both graphs, plus blast-radius count changes for those services.
 
 ### AtlasGraph
 
@@ -196,7 +196,7 @@ This is service-level analysis. It is not yet a GitHub PR check and does not par
 
 ## Drift detector
 
-`diffGraphs(previous, next)` in `src/drift/diff.ts` compares node ids and edge ids. It ignores `generatedAt` and workspace path so a no-op re-ingest is clean. Evidence paths from added or removed edges are copied into the report.
+`diffGraphs(previous, next)` in `src/drift/diff.ts` compares node ids, edge ids, and endpoint ids on services that exist in both snapshots. It ignores `generatedAt` and workspace path so a no-op re-ingest is clean. Evidence paths from added or removed edges are copied into the report. If a vault already has `atlas-graph.json` but that file cannot be parsed or validated, ingest emits a `previous-graph-unreadable` warning and `DRIFT.md` records that a fresh baseline was started.
 
 `repo-atlas ingest` writes `DRIFT.md` on every run. The standalone command is:
 
@@ -204,7 +204,7 @@ This is service-level analysis. It is not yet a GitHub PR check and does not par
 repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
 ```
 
-`--fail-on-drift` exits 2 when `hasDrift` is true. Invalid graph files produce a clear error and exit 1.
+`--fail-on-drift` exits 2 when `hasDrift` is true. Invalid graph files produce a clear error and exit 1. `--out` requires a path and is refused when it resolves to either input graph file.
 
 ## MCP / agent interface
 
