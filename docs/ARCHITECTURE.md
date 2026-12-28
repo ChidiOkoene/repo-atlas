@@ -1,6 +1,6 @@
 # RepoAtlas architecture
 
-This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection.
+This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 3b adds a self-contained HTML Atlas Explorer.
 
 RepoAtlas is a **local, static, multi-repo architecture compiler**. It reads a workspace of service repositories plus shared infrastructure configs and writes two artifacts:
 
@@ -38,13 +38,14 @@ workspace directory
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, and `drift`, call the pipeline, write files or print reports |
+| CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, `drift`, and `export-html`, call the pipeline, write files or print reports |
 | Domain model | `src/domain/` | Shared types and stable IDs |
 | Ingestion | `src/ingest/` | Workspace discovery and deterministic extractors |
 | Graph builder | `src/graph/build.ts` | Normalize inventory into `AtlasGraph` |
 | Blast radius | `src/graph/blast-radius.ts` | Service-level impact query over a graph |
 | Drift detector | `src/drift/` | Compare two `AtlasGraph` snapshots and emit a `DriftReport` |
 | Vault renderer | `src/vault/` | Mermaid diagrams and Markdown vault pages |
+| HTML exporter | `src/export/` | Self-contained Atlas Explorer with XSS-safe embedded vault data |
 
 The public library surface is `src/index.ts`. The CLI is a thin adapter over that surface.
 
@@ -226,9 +227,10 @@ A later MCP server can wrap those functions as tools (`ingest_workspace`, `get_g
 repo-atlas ingest <workspace> --out <vault>
 repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
 repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
+repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.json>]
 ```
 
-`ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius` and `drift` read graph JSON; they do not re-scan the workspace.
+`ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius` and `drift` read graph JSON; they do not re-scan the workspace. `export-html` reads a vault or graph file and writes one offline HTML explorer. `--out` refuses to overwrite the input graph or any file inside the input vault, including symlink and hardlink aliases.
 
 ## Key tradeoffs
 
@@ -237,7 +239,7 @@ repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [
 3. **Single JSON snapshot over a database.** Graphs are files. That keeps the vault portable and makes tests easy. It postpones incremental indexing.
 4. **Generated onboarding docs over hand-authored ARDs.** Generation guarantees coverage and evidence links. Humans still need to edit tone, ownership, and operational nuance.
 5. **Broker and topic as the same node kind.** Simpler Milestone 1 schema; weaker for "which cluster owns this topic?" questions.
-6. **Library + CLI, no server.** Agents can shell out or import the package. There is no authn, tenancy, or UI.
+6. **Library + CLI, plus a static HTML explorer.** Agents can shell out or import the package. `export-html` writes a local file; there is no authn, tenancy, or hosted UI.
 
 ## Open decisions
 

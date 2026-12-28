@@ -5,6 +5,9 @@ import { formatWarnings } from "./domain/warnings.js";
 import { diffGraphs } from "./drift/diff.js";
 import { formatDriftMarkdown, formatDriftText } from "./drift/format.js";
 import { loadAtlasGraphFile } from "./drift/load.js";
+import { writeAtlasHtml } from "./export/html.js";
+import { loadExportSource } from "./export/load.js";
+import { findOverwriteConflict } from "./export/paths.js";
 import { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
 import { buildGraph, isAtlasGraph } from "./graph/build.js";
 import { discoverRepos } from "./ingest/discover.js";
@@ -39,6 +42,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return await runBlastRadius(args.slice(1), io);
       case "drift":
         return await runDrift(args.slice(1), io);
+      case "export-html":
+        return await runExportHtml(args.slice(1), io);
       default:
         io.stderr.write(`Unknown command: ${command}\n\n${helpText()}`);
         return 1;
@@ -176,6 +181,119 @@ async function runDrift(args: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function runExportHtml(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(exportHtmlHelp());
+    return 0;
+  }
+
+  const parsed = parseExportHtmlArgs(args);
+  if (!parsed.ok) {
+    io.stderr.write(`${parsed.error}\n`);
+    return 1;
+  }
+
+  const source = await loadExportSource({
+    ...(parsed.vaultDir ? { vaultDir: parsed.vaultDir } : {}),
+    ...(parsed.graphPath ? { graphPath: parsed.graphPath } : {}),
+  });
+  const outPath = path.resolve(parsed.outPath ?? defaultExportOut(parsed.vaultDir, source.graphPath));
+  const conflict = await findOverwriteConflict(outPath, source.protectedPaths);
+  if (conflict && !(await isPreviousHtmlExport(outPath))) {
+    io.stderr.write(`Refusing to overwrite input file ${conflict} with --out ${outPath}\n`);
+    return 1;
+  }
+
+  await writeAtlasHtml(source, outPath);
+  io.stdout.write(`Wrote Atlas Explorer to ${outPath}\n`);
+  return 0;
+}
+
+async function isPreviousHtmlExport(outPath: string): Promise<boolean> {
+  try {
+    const existing = await readFile(outPath, "utf8");
+    return existing.includes('id="atlas-payload"') && existing.includes("Atlas Explorer");
+  } catch {
+    return false;
+  }
+}
+
+function parseExportHtmlArgs(args: string[]):
+  | { ok: true; vaultDir?: string; graphPath?: string; outPath?: string }
+  | { ok: false; error: string } {
+  let vaultDir: string | undefined;
+  let graphPath: string | undefined;
+  let outPath: string | undefined;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg === "--out" || arg === "--graph") {
+      const value = args[i + 1];
+      if (!value || value.startsWith("-")) {
+        return { ok: false, error: `Missing value for ${arg}\n\n${exportHtmlHelp()}` };
+      }
+      if (arg === "--out") {
+        outPath = value;
+      } else {
+        graphPath = value;
+      }
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--out=")) {
+      const value = arg.slice("--out=".length);
+      if (!value) {
+        return { ok: false, error: `Missing value for --out\n\n${exportHtmlHelp()}` };
+      }
+      outPath = value;
+      continue;
+    }
+    if (arg.startsWith("--graph=")) {
+      const value = arg.slice("--graph=".length);
+      if (!value) {
+        return { ok: false, error: `Missing value for --graph\n\n${exportHtmlHelp()}` };
+      }
+      graphPath = value;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      return { ok: false, error: `Unknown flag: ${arg}\n\n${exportHtmlHelp()}` };
+    }
+    if (vaultDir) {
+      return { ok: false, error: `Unexpected argument: ${arg}\n\n${exportHtmlHelp()}` };
+    }
+    vaultDir = arg;
+  }
+
+  if (!vaultDir && !graphPath) {
+    return { ok: false, error: `export-html requires a vault directory or --graph <atlas-graph.json>\n\n${exportHtmlHelp()}` };
+  }
+
+  return {
+    ok: true,
+    ...(vaultDir ? { vaultDir } : {}),
+    ...(graphPath ? { graphPath } : {}),
+    ...(outPath ? { outPath } : {}),
+  };
+}
+
+function defaultExportOut(vaultDir: string | undefined, graphPath: string): string {
+  if (vaultDir) {
+    return path.join(path.resolve(vaultDir), "atlas.html");
+  }
+  return path.join(path.dirname(graphPath), "atlas.html");
+}
+
+function exportHtmlHelp(): string {
+  return `Usage:
+  repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.json>]
+  repo-atlas export-html --graph <atlas-graph.json> [--out <file.html>]
+
+Write a single self-contained HTML Atlas Explorer. Defaults --out to
+<vault-dir>/atlas.html, or to atlas.html next to --graph when no vault is given.
+`;
+}
+
 function flagValue(args: string[], flag: string): string | undefined {
   for (const arg of args) {
     if (arg.startsWith(`${flag}=`)) {
@@ -211,6 +329,7 @@ Usage:
   repo-atlas ingest <workspace> --out <vault> [--force]
   repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
   repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
+  repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.json>]
   repo-atlas --help
 `;
 }

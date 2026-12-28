@@ -1,7 +1,7 @@
 {
   "name": "repo-atlas",
   "version": "0.1.0",
-  "description": "Firm-level multi-repo onboarding and architecture platform. Ingest, graph, vault, blast-radius, and architecture drift CLI.",
+  "description": "Firm-level multi-repo onboarding and architecture platform. Ingest, graph, vault, blast-radius, drift, and HTML explorer CLI.",
   "license": "MIT",
   "type": "module",
   "bin": {

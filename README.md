@@ -7,7 +7,7 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1** plus **Milestone 2a**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, and reports architecture drift between graph snapshots.
+This repository currently implements **Milestone 1**, **Milestone 2a**, and **Milestone 3b**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift between graph snapshots, and exports a self-contained HTML Atlas Explorer.
 
 ## Current status
 
@@ -19,8 +19,9 @@ Implemented now:
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
-- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, and `repo-atlas drift`
+- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, and `repo-atlas export-html`
 - Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
+- Self-contained HTML Atlas Explorer (`export-html`) with an interactive SVG graph, blast-radius highlighting, contracts table, onboarding guides, and optional drift view
 - Fictional Harbor Market fixture under `examples/harbor-market` and automated tests
 
 Not implemented yet (planned for later milestones):
@@ -29,7 +30,7 @@ Not implemented yet (planned for later milestones):
 - PR blast-radius from a Git diff or GitHub check
 - Deep Terraform, protobuf, and gRPC extraction
 - Runtime tracing, service execution, or production telemetry
-- Auth, multi-tenant hosting, or a web UI
+- Auth, multi-tenant hosting, or a hosted web UI
 
 Extraction is static and heuristic. It does not compile or run the scanned services. False negatives are expected for highly dynamic clients, generated code, and unconventional config layouts.
 
@@ -66,6 +67,16 @@ node dist/cli.js drift ./old.json ./new.json --out ./DRIFT.md --fail-on-drift
 
 Re-running `ingest` into an existing vault loads the previous `atlas-graph.json`, writes `DRIFT.md`, and links that report from the vault `README.md` and `ARD.md`. The first ingest records a baseline.
 
+Export a vault, or a standalone graph file, to a single offline HTML explorer:
+
+```bash
+node dist/cli.js export-html ./vault
+node dist/cli.js export-html ./vault --out ./atlas.html
+node dist/cli.js export-html --graph ./vault/atlas-graph.json --out ./atlas.html
+```
+
+Open the generated file in a browser via `file://`. The explorer embeds the graph, `DRIFT.md` when present, and per-service `FIRST-WEEK-GUIDE.md` / `README.md` content. It does not load scripts, styles, or fonts from the network.
+
 Optional flags:
 
 ```bash
@@ -84,6 +95,7 @@ vault/
   CONTRACTS.md              # shared contract matrix
   DRIFT.md                  # architecture drift versus the previous snapshot
   atlas-graph.json          # normalized graph with evidence
+  atlas.html                # optional HTML explorer from export-html
   services/<service>/
     README.md               # architecture overview
     DEPENDENCIES.md         # upstream/downstream + blast radius
@@ -118,7 +130,7 @@ Each child directory with a recognized manifest is treated as a service reposito
 - `payments` — charges, Postgres, Redis, `payment.completed`, external HTTP API
 - `notifications` — Kafka worker
 
-It exists only to exercise ingest, vault generation, blast radius, and drift detection. It is not a production system.
+It exists only to exercise ingest, vault generation, blast radius, drift detection, and HTML export. It is not a production system.
 
 ## Architecture
 
