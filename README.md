@@ -7,7 +7,7 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, **Milestone 3a**, and **Milestone 3b**: a working local CLI that syncs repositories from `repo-atlas.yaml`, scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, extracts Protobuf/gRPC, GraphQL, and Terraform contracts, and exports a self-contained HTML Atlas Explorer.
+This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, **Milestone 3a**, and **Milestone 3b**: a working local CLI that syncs repositories from `repo-atlas.yaml`, scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, extracts Protobuf/gRPC, GraphQL, and Terraform contracts, exports a self-contained HTML Atlas Explorer, and publishes a reusable GitHub Action for sticky pull request comments.
 
 ## Current status
 
@@ -19,11 +19,12 @@ Implemented now:
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
-- CLI: `repo-atlas sync`, `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas export-html`, `repo-atlas mcp`, and `repo-atlas pr-impact`
+- CLI: `repo-atlas sync`, `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas export-html`, `repo-atlas mcp`, `repo-atlas pr-impact`, and `repo-atlas pr-comment`
 - Config-driven multi-repo sync from `repo-atlas.yaml` / `.yml` / `.json`, including optional `ingest` and `export-html` chaining
 - Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
 - Read-only stdio MCP server with tools for listing services, service overviews, blast radius, path tracing, shared contracts, and architecture search
 - PR-diff blast-radius analysis from `--files`, a unified diff, or a git range, with Markdown or JSON output
+- Reusable GitHub Action that posts one sticky pull request comment with blast radius and optional architecture drift
 - Self-contained HTML Atlas Explorer (`export-html`) with an interactive SVG graph, blast-radius highlighting, contracts table, onboarding guides, and optional drift view
 - GitHub Actions CI on Node 20 and 22
 - Fictional Harbor Market fixture under `examples/harbor-market`, Cedar Relay fixture under `examples/cedar-relay`, and automated tests
@@ -103,7 +104,29 @@ Map a pull request onto downstream impact:
 node dist/cli.js pr-impact ./vault/atlas-graph.json --files orders/openapi.yaml,orders/app/main.py
 node dist/cli.js pr-impact ./vault/atlas-graph.json --diff ./pr.diff --json
 node dist/cli.js pr-impact ./vault/atlas-graph.json --git-range origin/main..HEAD --repo-root . --out ./pr-impact.md
+node dist/cli.js pr-comment --graph ./vault/atlas-graph.json --base-ref origin/main --head-ref HEAD --comment-mode none
 ```
+
+## GitHub Action
+
+Every pull request can get one sticky RepoAtlas comment. Copy [`examples/workflows/repo-atlas-pr-impact.yml`](examples/workflows/repo-atlas-pr-impact.yml) and see [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md).
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
+  - uses: ChidiOkoene/repo-atlas@main
+    with:
+      workspace: .
+      comment-mode: sticky
+```
+
+`graph` is required unless `workspace` is set. Optional inputs include `previous-graph`, `fail-on-risk`, and `comment-mode` (`sticky`, `new`, or `none`).
 
 Export a vault, or a standalone graph file, to a single offline HTML explorer:
 
@@ -182,7 +205,7 @@ It is not a production system.
 
 ## Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component boundaries, the domain model, pipeline stages, and open decisions.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component boundaries, the domain model, pipeline stages, and open decisions. GitHub Action usage is in [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md).
 
 ## Development
 

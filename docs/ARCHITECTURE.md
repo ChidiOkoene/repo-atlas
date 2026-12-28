@@ -1,6 +1,6 @@
 # RepoAtlas architecture
 
-This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 2b adds a read-only MCP stdio server, PR-diff blast-radius analysis, and GitHub Actions CI. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors. Milestone 3b adds a self-contained HTML Atlas Explorer. Config-driven `repo-atlas sync` clones or updates the repositories listed in `repo-atlas.yaml` before ingest.
+This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 2b adds a read-only MCP stdio server, PR-diff blast-radius analysis, and GitHub Actions CI. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors. Milestone 3b adds a self-contained HTML Atlas Explorer. Config-driven `repo-atlas sync` clones or updates the repositories listed in `repo-atlas.yaml` before ingest. The reusable GitHub Action posts a sticky pull request comment from the same PR-impact analysis.
 
 RepoAtlas is a **local, static, multi-repo architecture compiler**. It reads a workspace of service repositories plus shared infrastructure configs and writes two artifacts:
 
@@ -42,7 +42,7 @@ workspace directory
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| CLI | `src/cli.ts` | Parse `sync`, `ingest`, `blast-radius`, `drift`, `export-html`, `mcp`, and `pr-impact`, call the pipeline, write files or print reports |
+| CLI | `src/cli.ts` | Parse `sync`, `ingest`, `blast-radius`, `drift`, `export-html`, `mcp`, `pr-impact`, and `pr-comment`, call the pipeline, write files or print reports |
 | Sync | `src/sync/` | Load `repo-atlas.yaml`, clone or fast-forward listed repos with argument-safe git, optionally chain ingest and HTML export |
 | Domain model | `src/domain/` | Shared types and stable IDs |
 | Ingestion | `src/ingest/` | Workspace discovery and deterministic extractors |
@@ -53,6 +53,7 @@ workspace directory
 | Drift detector | `src/drift/` | Compare two `AtlasGraph` snapshots and emit a `DriftReport` |
 | MCP server | `src/mcp/` | Stdio JSON-RPC tools over a loaded graph |
 | PR impact | `src/pr-impact/` | Map changed files or a diff onto services and downstream consumers |
+| GitHub Action | `action.yml`, `src/github-action/` | Sticky PR comments, drift summary, risk outputs, and fail-on-risk checks |
 | Vault renderer | `src/vault/` | Mermaid diagrams and Markdown vault pages |
 | HTML exporter | `src/export/` | Self-contained Atlas Explorer with XSS-safe embedded vault data |
 
@@ -248,6 +249,8 @@ Risk is a transparent heuristic:
 
 Unmatched files are reported as warnings. `--out` refuses to overwrite the input graph or a `--diff` file, including hard-link and symlink aliases.
 
+The composite action in `action.yml` reuses this analysis. It diffs `base-ref` and `head-ref`, optionally ingests a workspace, optionally compares `previous-graph` for drift, and writes one sticky comment marked `<!-- repo-atlas:pr-impact -->`. Inputs travel through environment variables. Comment bodies are truncated below GitHub's 65,536-character limit.
+
 ## CLI
 
 ```text
@@ -259,9 +262,10 @@ repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.jso
 repo-atlas mcp --graph <atlas-graph.json>
 repo-atlas mcp --vault <vault-dir>
 repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
+repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--base-ref <ref>] [--head-ref <ref>] [--previous-graph <atlas-graph.json>] [--fail-on-risk high|medium] [--comment-mode sticky|new|none] [--out <file>]
 ```
 
-`sync` reads `repo-atlas.yaml` and clones or fast-forwards each listed repository into a workspace using `execFile` argument arrays. It refuses dirty or non-git destinations, rejects path traversal in repo names, and redacts credentials in logs. `--ingest` and `--export-html` chain the existing vault and explorer writers after a successful sync. `ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius`, `drift`, `mcp`, and `pr-impact` read graph JSON; they do not re-scan the workspace. `export-html` reads a vault or graph file and writes one offline HTML explorer. `--out` refuses to overwrite the input graph or any file inside the input vault, including symlink and hardlink aliases.
+`sync` reads `repo-atlas.yaml` and clones or fast-forwards each listed repository into a workspace using `execFile` argument arrays. It refuses dirty or non-git destinations, rejects path traversal in repo names, and redacts credentials in logs. `--ingest` and `--export-html` chain the existing vault and explorer writers after a successful sync. `ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius`, `drift`, `mcp`, and `pr-impact` read graph JSON; they do not re-scan the workspace. `export-html` reads a vault or graph file and writes one offline HTML explorer. `--out` refuses to overwrite the input graph or any file inside the input vault, including symlink and hardlink aliases. `pr-comment` reuses the GitHub Action runner for local sticky-comment dry runs.
 
 ## Key tradeoffs
 
@@ -278,7 +282,7 @@ repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-fil
 - Should service identity come from deploy names, repo names, or an explicit `atlas.config.json` map?
 - Should later drift milestones store a longer vault history than the previous `atlas-graph.json` snapshot?
 - Should a later MCP milestone add write tools such as re-ingest, or stay read-only?
-- Should PR impact become a GitHub Check with SARIF or Checks API output?
+- Should PR impact also publish a GitHub Check with SARIF or Checks API output, in addition to the sticky comment action?
 - How far should Terraform, protobuf, and GraphQL extractors go before a plugin model is required?
 - Should generated first-week guides be overwritten on every ingest, or merged with human edits?
 

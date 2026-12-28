@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { realpathSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatWarnings } from "./domain/warnings.js";
@@ -11,6 +10,8 @@ import { loadExportSource } from "./export/load.js";
 import { findOverwriteConflict } from "./export/paths.js";
 import { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
 import { buildGraph, isAtlasGraph } from "./graph/build.js";
+import { parseCommentMode, parseFailOnRisk } from "./github-action/inputs.js";
+import { runGithubAction } from "./github-action/run.js";
 import { discoverRepos } from "./ingest/discover.js";
 import { ingestWorkspace } from "./ingest/pipeline.js";
 import { runMcpServer } from "./mcp/server.js";
@@ -18,7 +19,7 @@ import { analyzePrImpact } from "./pr-impact/analyze.js";
 import { formatPrImpactMarkdown } from "./pr-impact/format.js";
 import { changedFilesFromGitRange, parseFilesFlag, readDiffFiles } from "./pr-impact/parse.js";
 import { runSync } from "./sync/cli.js";
-import { isInside } from "./util/fs.js";
+import { isInside, sameFile } from "./util/fs.js";
 import { writeVault } from "./vault/render.js";
 
 export interface CliIo {
@@ -56,6 +57,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return await runMcp(args.slice(1), io);
       case "pr-impact":
         return await runPrImpact(args.slice(1), io);
+      case "pr-comment":
+        return await runPrComment(args.slice(1), io);
       default:
         io.stderr.write(`Unknown command: ${command}\n\n${helpText()}`);
         return 1;
@@ -396,26 +399,113 @@ async function runPrImpact(args: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
-function sameFile(left: string, right: string): boolean {
-  const leftAbs = path.resolve(left);
-  const rightAbs = path.resolve(right);
-  if (leftAbs === rightAbs) {
-    return true;
+async function runPrComment(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(helpText());
+    return 0;
   }
+
+  const parsed = parsePrCommentArgs(args);
+  if (!parsed.ok) {
+    io.stderr.write(`${parsed.error}\n`);
+    return 1;
+  }
+
   try {
-    if (realpathSync(leftAbs) === realpathSync(rightAbs)) {
-      return true;
+    const commentMode = parseCommentMode(parsed.commentMode ?? "none");
+    const failOnRisk = parseFailOnRisk(parsed.failOnRisk ?? "");
+
+    return await runGithubAction({
+      io,
+      inputs: {
+        graph: parsed.graph ?? "",
+        workspace: parsed.workspace ?? "",
+        previousGraph: parsed.previousGraph ?? "",
+        commentMode,
+        failOnRisk,
+        repoRoot: parsed.repoRoot ?? process.cwd(),
+        ...(parsed.baseRef ? { baseRef: parsed.baseRef } : {}),
+        ...(parsed.headRef ? { headRef: parsed.headRef } : {}),
+        ...(parsed.reportPath ? { reportPath: parsed.reportPath } : {}),
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`${message}\n`);
+    return 1;
+  }
+}
+
+const PR_COMMENT_VALUE_FLAGS = new Set([
+  "--graph",
+  "--workspace",
+  "--previous-graph",
+  "--base-ref",
+  "--head-ref",
+  "--repo-root",
+  "--out",
+  "--comment-mode",
+  "--fail-on-risk",
+]);
+
+function parsePrCommentArgs(args: string[]):
+  | {
+      ok: true;
+      graph?: string;
+      workspace?: string;
+      previousGraph?: string;
+      baseRef?: string;
+      headRef?: string;
+      repoRoot?: string;
+      reportPath?: string;
+      commentMode?: string;
+      failOnRisk?: string;
     }
-  } catch {
-    // One of the paths may not exist yet; fall through to inode comparison.
+  | { ok: false; error: string } {
+  const values: Record<string, string> = {};
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (!arg.startsWith("-")) {
+      return { ok: false, error: `Unexpected argument: ${arg}\n${prCommentUsage()}` };
+    }
+    const flag = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (!PR_COMMENT_VALUE_FLAGS.has(flag)) {
+      return { ok: false, error: `Unknown flag: ${flag}\n${prCommentUsage()}` };
+    }
+    let value: string | undefined;
+    if (arg.includes("=")) {
+      value = arg.slice(flag.length + 1);
+    } else {
+      const next = args[i + 1];
+      if (!next || next.startsWith("-")) {
+        return { ok: false, error: `Missing value for ${flag}\n${prCommentUsage()}` };
+      }
+      value = next;
+      i += 1;
+    }
+    if (!value) {
+      return { ok: false, error: `Missing value for ${flag}\n${prCommentUsage()}` };
+    }
+    values[flag] = value;
   }
-  try {
-    const leftStat = statSync(leftAbs);
-    const rightStat = statSync(rightAbs);
-    return leftStat.dev === rightStat.dev && leftStat.ino === rightStat.ino;
-  } catch {
-    return false;
-  }
+
+  return {
+    ok: true,
+    ...(values["--graph"] ? { graph: values["--graph"] } : {}),
+    ...(values["--workspace"] ? { workspace: values["--workspace"] } : {}),
+    ...(values["--previous-graph"] ? { previousGraph: values["--previous-graph"] } : {}),
+    ...(values["--base-ref"] ? { baseRef: values["--base-ref"] } : {}),
+    ...(values["--head-ref"] ? { headRef: values["--head-ref"] } : {}),
+    ...(values["--repo-root"] ? { repoRoot: values["--repo-root"] } : {}),
+    ...(values["--out"] ? { reportPath: values["--out"] } : {}),
+    ...(values["--comment-mode"] ? { commentMode: values["--comment-mode"] } : {}),
+    ...(values["--fail-on-risk"] ? { failOnRisk: values["--fail-on-risk"] } : {}),
+  };
+}
+
+function prCommentUsage(): string {
+  return "Usage: repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--base-ref <ref>] [--head-ref <ref>] [--previous-graph <atlas-graph.json>] [--fail-on-risk high|medium] [--comment-mode sticky|new|none] [--out <file>]";
 }
 
 const PR_IMPACT_VALUE_FLAGS = new Set(["--files", "--diff", "--git-range", "--repo-root", "--out"]);
@@ -636,6 +726,7 @@ Usage:
   repo-atlas mcp --graph <atlas-graph.json>
   repo-atlas mcp --vault <vault-dir>
   repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
+  repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--base-ref <ref>] [--head-ref <ref>] [--previous-graph <atlas-graph.json>] [--fail-on-risk high|medium] [--comment-mode sticky|new|none] [--out <file>]
   repo-atlas --help
 `;
 }
