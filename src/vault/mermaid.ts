@@ -1,13 +1,25 @@
-import type { AtlasGraph } from "../domain/types.js";
+import type { AtlasGraph, Edge } from "../domain/types.js";
 import { mermaidId } from "../domain/ids.js";
 import { nodeName } from "../graph/build.js";
 import { escapeMermaidLabel } from "../util/escape.js";
 
-export function renderSystemContext(graph: AtlasGraph): string {
+/** Stay safely below Mermaid's 500-edge rendering limit. */
+export const MAX_MERMAID_EDGES = 450;
+
+export interface MermaidDiagram {
+  source: string;
+  truncated: boolean;
+  omittedEdges: number;
+  renderedEdges: number;
+}
+
+export function renderSystemContext(graph: AtlasGraph): MermaidDiagram {
   const gateway = graph.services.find((service) => service.name === "gateway") ?? graph.services[0];
   const lines = ["flowchart LR"];
+  let renderedEdges = 0;
   if (gateway) {
     lines.push(`  user["Engineer / Client"] --> ${mermaidId(gateway.id)}`);
+    renderedEdges += 1;
   }
 
   for (const service of graph.services) {
@@ -23,23 +35,17 @@ export function renderSystemContext(graph: AtlasGraph): string {
     lines.push(`  ${mermaidId(external.id)}["${escapeMermaidLabel(external.name)}"]`);
   }
 
-  const seen = new Set<string>();
-  for (const edge of graph.edges) {
-    if (edge.kind === "depends-on") {
-      continue;
-    }
-    const key = `${edge.from}->${edge.to}:${edge.kind}`;
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
+  const unique = uniqueEdges(graph.edges.filter((edge) => edge.kind !== "depends-on"), (edge) => `${edge.from}->${edge.to}:${edge.kind}`);
+  const budget = Math.max(0, MAX_MERMAID_EDGES - renderedEdges);
+  const capped = capEdges(unique, budget);
+  for (const edge of capped.kept) {
     lines.push(`  ${mermaidId(edge.from)} -->|${escapeMermaidLabel(edge.kind)}| ${mermaidId(edge.to)}`);
   }
 
-  return lines.join("\n");
+  return diagramResult(lines, renderedEdges + capped.kept.length, capped.omitted);
 }
 
-export function renderContainerDiagram(graph: AtlasGraph): string {
+export function renderContainerDiagram(graph: AtlasGraph): MermaidDiagram {
   const lines = ["flowchart TB", `  subgraph firm["${escapeMermaidLabel(graph.firm)}"]`];
   for (const service of graph.services) {
     const ports = service.ports.length > 0 ? ` :${service.ports.join(",")}` : "";
@@ -57,23 +63,20 @@ export function renderContainerDiagram(graph: AtlasGraph): string {
     lines.push(`  ${mermaidId(external.id)}["${escapeMermaidLabel(external.name)}"]`);
   }
 
-  const seen = new Set<string>();
-  for (const edge of graph.edges) {
-    const key = `${edge.from}->${edge.to}`;
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
+  const unique = uniqueEdges(graph.edges, (edge) => `${edge.from}->${edge.to}`);
+  const capped = capEdges(unique, MAX_MERMAID_EDGES);
+  for (const edge of capped.kept) {
     const label = edge.contract ?? edge.kind;
     lines.push(`  ${mermaidId(edge.from)} -->|"${escapeMermaidLabel(label)}"| ${mermaidId(edge.to)}`);
   }
-  return lines.join("\n");
+  return diagramResult(lines, capped.kept.length, capped.omitted);
 }
 
-export function renderServiceNeighborhood(graph: AtlasGraph, serviceId: string): string {
+export function renderServiceNeighborhood(graph: AtlasGraph, serviceId: string): MermaidDiagram {
   const related = graph.edges.filter((edge) => edge.from === serviceId || edge.to === serviceId);
+  const unique = uniqueEdges(related, (edge) => `${edge.from}->${edge.to}:${edge.kind}`);
   const nodeIds = new Set<string>([serviceId]);
-  for (const edge of related) {
+  for (const edge of unique) {
     nodeIds.add(edge.from);
     nodeIds.add(edge.to);
   }
@@ -81,8 +84,46 @@ export function renderServiceNeighborhood(graph: AtlasGraph, serviceId: string):
   for (const id of [...nodeIds].sort()) {
     lines.push(`  ${mermaidId(id)}["${escapeMermaidLabel(nodeName(graph, id))}"]`);
   }
-  for (const edge of related) {
+  const capped = capEdges(unique, MAX_MERMAID_EDGES);
+  for (const edge of capped.kept) {
     lines.push(`  ${mermaidId(edge.from)} -->|${escapeMermaidLabel(edge.kind)}| ${mermaidId(edge.to)}`);
   }
-  return lines.join("\n");
+  return diagramResult(lines, capped.kept.length, capped.omitted);
+}
+
+export function mermaidTruncationNote(diagram: MermaidDiagram, detailsPath: string): string {
+  if (!diagram.truncated) {
+    return "";
+  }
+  return `\n> Diagram truncated to ${diagram.renderedEdges} edges (omitted ${diagram.omittedEdges}). See [${detailsPath}](${detailsPath}) and [atlas-graph.json](atlas-graph.json) for the full graph.\n`;
+}
+
+function uniqueEdges(edges: Edge[], keyOf: (edge: Edge) => string): Edge[] {
+  const seen = new Set<string>();
+  const unique: Edge[] = [];
+  for (const edge of edges) {
+    const key = keyOf(edge);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(edge);
+  }
+  return unique;
+}
+
+function capEdges(edges: Edge[], limit: number): { kept: Edge[]; omitted: number } {
+  if (edges.length <= limit) {
+    return { kept: edges, omitted: 0 };
+  }
+  return { kept: edges.slice(0, limit), omitted: edges.length - limit };
+}
+
+function diagramResult(lines: string[], renderedEdges: number, omittedEdges: number): MermaidDiagram {
+  return {
+    source: lines.join("\n"),
+    truncated: omittedEdges > 0,
+    omittedEdges,
+    renderedEdges,
+  };
 }

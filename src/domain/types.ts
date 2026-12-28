@@ -28,6 +28,8 @@ export type Language = "typescript" | "javascript" | "python" | "go" | "java" | 
 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
+export type PythonInstall = "editable" | "requirements";
+
 export interface Evidence {
   file: string;
   line: number;
@@ -56,6 +58,7 @@ export interface ServiceNode {
   description?: string;
   packageManager?: PackageManager;
   scripts?: Record<string, string>;
+  pythonInstall?: PythonInstall;
   ports: number[];
   endpoints: Endpoint[];
   evidence: Evidence[];
@@ -106,6 +109,61 @@ export interface DriftEvent {
   evidence: Evidence[];
 }
 
+export interface DriftNodeRef {
+  id: string;
+  name: string;
+  kind: NodeKind;
+}
+
+export interface DriftEdgeRef {
+  id: string;
+  from: string;
+  to: string;
+  kind: EdgeKind;
+  contract?: string;
+  evidencePaths: string[];
+}
+
+export interface BlastRadiusDrift {
+  serviceId: string;
+  serviceName: string;
+  previousUpstreamCount: number;
+  nextUpstreamCount: number;
+  previousDownstreamCount: number;
+  nextDownstreamCount: number;
+}
+
+export interface DriftSummary {
+  addedServices: number;
+  removedServices: number;
+  addedDatastores: number;
+  removedDatastores: number;
+  addedQueues: number;
+  removedQueues: number;
+  addedExternals: number;
+  removedExternals: number;
+  addedEdges: number;
+  removedEdges: number;
+  blastRadiusChanges: number;
+}
+
+export interface DriftReport {
+  hasDrift: boolean;
+  baseline: boolean;
+  summary: DriftSummary;
+  addedServices: DriftNodeRef[];
+  removedServices: DriftNodeRef[];
+  addedDatastores: DriftNodeRef[];
+  removedDatastores: DriftNodeRef[];
+  addedQueues: DriftNodeRef[];
+  removedQueues: DriftNodeRef[];
+  addedExternals: DriftNodeRef[];
+  removedExternals: DriftNodeRef[];
+  addedEdges: DriftEdgeRef[];
+  removedEdges: DriftEdgeRef[];
+  blastRadiusChanges: BlastRadiusDrift[];
+}
+
 export interface AtlasGraph {
   version: "1";
   generatedAt: string;
@@ -147,6 +205,7 @@ export interface DiscoveredRepo {
   language: Language;
   packageManager?: PackageManager;
   scripts?: Record<string, string>;
+  pythonInstall?: PythonInstall;
 }
 
 export interface InfraNodeHint {

@@ -109,7 +109,7 @@ export async function parseComposeFile(
     result.portsByService[serviceName] = parsePorts(spec.ports);
 
     for (const dep of parseDependsOn(spec.depends_on)) {
-      const depLine = findInBlock(text, block, dep) ?? line;
+      const depLine = findDependsOnLine(text, block, dep) ?? line;
       result.dependsOn.push({
         from: serviceName,
         to: dep,
@@ -214,6 +214,40 @@ function serviceBlock(text: string, serviceName: string): ServiceBlock | undefin
     }
   }
   return { startLine: start + 1, endLine: end + 1 };
+}
+
+function findDependsOnLine(text: string, block: ServiceBlock | undefined, dep: string): number | undefined {
+  if (!block) {
+    return undefined;
+  }
+  const lines = text.split(/\r?\n/);
+  const depPattern = new RegExp(`(?:^|[\\s\\-\\[,])${escapeRegExp(dep)}(?:[\\s:\\],]|$)`);
+  let dependsIndent: number | undefined;
+  for (let i = block.startLine - 1; i < block.endLine; i += 1) {
+    const line = lines[i] ?? "";
+    const indent = line.match(/^\s*/)?.[0].length ?? 0;
+    if (/^\s*depends_on\s*:/.test(line)) {
+      dependsIndent = indent;
+      if (depPattern.test(line)) {
+        return i + 1;
+      }
+      continue;
+    }
+    if (dependsIndent === undefined) {
+      continue;
+    }
+    if (line.trim() === "" || line.trim().startsWith("#")) {
+      continue;
+    }
+    if (indent <= dependsIndent) {
+      dependsIndent = undefined;
+      continue;
+    }
+    if (depPattern.test(line)) {
+      return i + 1;
+    }
+  }
+  return undefined;
 }
 
 function findInBlock(text: string, block: ServiceBlock | undefined, needle: string): number | undefined {

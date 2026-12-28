@@ -86,7 +86,7 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
             evidence: [hint.evidence],
           });
         }
-        registerAliases(aliasToNode, allocated, [hint.id, hint.name], topicSlug);
+        registerAliases(aliasToNode, allocated, [hint.id, hint.name], topicSlug, false);
         break;
       }
       case "service": {
@@ -245,6 +245,9 @@ function serviceFromRepo(
   if (repo.scripts) {
     node.scripts = repo.scripts;
   }
+  if (repo.pythonInstall) {
+    node.pythonInstall = repo.pythonInstall;
+  }
   return node;
 }
 
@@ -269,7 +272,7 @@ function applyCall(
 
   if (call.protocol === "queue") {
     const topic = call.targetHint;
-    let id = resolveAlias(aliasToNode, topic);
+    let id = resolveQueueAlias(aliasToNode, topic);
     if (!id || !queues.has(id)) {
       id = allocateQueue(queueIds, topic, warnings);
       queues.set(id, {
@@ -279,7 +282,7 @@ function applyCall(
         queueKind: "kafka",
         evidence: [call.evidence],
       });
-      registerAliases(aliasToNode, id, [topic], topicSlug);
+      registerAliases(aliasToNode, id, [topic], topicSlug, false);
     } else {
       queues.get(id)?.evidence.push(call.evidence);
     }
@@ -443,9 +446,11 @@ function registerAliases(
   nodeId: string,
   aliases: string[],
   slugger: (value: string) => string = slug,
+  hostPrefixes = true,
 ): void {
   for (const alias of aliases) {
-    for (const variant of hostnameAliases(alias)) {
+    const variants = hostPrefixes ? hostnameAliases(alias) : [alias.toLowerCase()];
+    for (const variant of variants) {
       if (!map.has(variant)) {
         map.set(variant, nodeId);
       }
@@ -458,6 +463,11 @@ function registerAliases(
       map.set(alias.toLowerCase(), nodeId);
     }
   }
+}
+
+function resolveQueueAlias(map: Map<string, string>, hint: string): string | undefined {
+  const lower = hint.toLowerCase();
+  return map.get(lower) ?? map.get(topicSlug(hint)) ?? map.get(hint);
 }
 
 function resolveAlias(map: Map<string, string>, hint: string): string | undefined {

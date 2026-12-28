@@ -7,9 +7,9 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, and answers service-level blast-radius queries.
+This repository currently implements **Milestone 1** plus **Milestone 2a**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, and reports architecture drift between graph snapshots.
 
-## Milestone 1 status
+## Current status
 
 Implemented now:
 
@@ -19,13 +19,13 @@ Implemented now:
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
-- CLI: `repo-atlas ingest` and `repo-atlas blast-radius`
+- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, and `repo-atlas drift`
+- Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
 - Fictional Harbor Market fixture under `examples/harbor-market` and automated tests
 
 Not implemented yet (planned for later milestones):
 
-- Continuous drift detection against a recorded architecture model (`DriftEvent` exists in the domain model only)
-- MCP server / agent runtime (Milestone 1 writes structured JSON that a later MCP adapter can serve)
+- MCP server / agent runtime (the CLI writes structured JSON that a later MCP adapter can serve)
 - PR blast-radius from a Git diff or GitHub check
 - Deep Terraform, protobuf, and gRPC extraction
 - Runtime tracing, service execution, or production telemetry
@@ -56,6 +56,16 @@ Query blast radius from the generated graph:
 node dist/cli.js blast-radius ./vault/atlas-graph.json orders
 ```
 
+Compare two graph snapshots:
+
+```bash
+node dist/cli.js drift ./vault-old/atlas-graph.json ./vault/atlas-graph.json
+node dist/cli.js drift ./old.json ./new.json --json
+node dist/cli.js drift ./old.json ./new.json --out ./DRIFT.md --fail-on-drift
+```
+
+Re-running `ingest` into an existing vault loads the previous `atlas-graph.json`, writes `DRIFT.md`, and links that report from the vault `README.md` and `ARD.md`. The first ingest records a baseline.
+
 Optional flags:
 
 ```bash
@@ -72,6 +82,7 @@ vault/
   README.md                 # firm index
   ARD.md                    # cross-service architecture reference
   CONTRACTS.md              # shared contract matrix
+  DRIFT.md                  # architecture drift versus the previous snapshot
   atlas-graph.json          # normalized graph with evidence
   services/<service>/
     README.md               # architecture overview
@@ -107,7 +118,7 @@ Each child directory with a recognized manifest is treated as a service reposito
 - `payments` — charges, Postgres, Redis, `payment.completed`, external HTTP API
 - `notifications` — Kafka worker
 
-It exists only to exercise Milestone 1. It is not a production system.
+It exists only to exercise ingest, vault generation, blast radius, and drift detection. It is not a production system.
 
 ## Architecture
 

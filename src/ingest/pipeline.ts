@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Endpoint, IngestInventory, InfraNodeHint, RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
+import { appendAll } from "../util/append.js";
 import { pathExists } from "../util/fs.js";
 import { findComposeFiles, parseComposeFile } from "./compose.js";
 import { discoverRepos, readWorkspaceConfig } from "./discover.js";
@@ -17,7 +18,7 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
   const warnings: IngestWarning[] = [];
   const config = await readWorkspaceConfig(workspace, warnings);
   const discovered = await discoverRepos(workspace);
-  warnings.push(...discovered.warnings);
+  appendAll(warnings, discovered.warnings);
   const repos = discovered.repos;
   const firm = config.firm ?? path.basename(workspace);
 
@@ -34,10 +35,10 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
   for (const composeFile of await findComposeFiles(composeRoots)) {
     try {
       const parsed = await parseComposeFile(workspace, composeFile);
-      warnings.push(...parsed.warnings);
+      appendAll(warnings, parsed.warnings);
       mergeHints(hints, parsed.hints);
       mergeEnv(envByService, parsed.envByService);
-      dependsOn.push(...parsed.dependsOn);
+      appendAll(dependsOn, parsed.dependsOn);
       mergePorts(portsByService, parsed.portsByService);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -48,10 +49,10 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
   for (const k8sFile of await findKubernetesFiles(workspace)) {
     try {
       const parsed = await parseKubernetesFile(workspace, k8sFile);
-      warnings.push(...parsed.warnings);
+      appendAll(warnings, parsed.warnings);
       mergeHints(hints, parsed.hints);
       mergeEnv(envByService, parsed.envByService);
-      dependsOn.push(...parsed.dependsOn);
+      appendAll(dependsOn, parsed.dependsOn);
       mergePorts(portsByService, parsed.portsByService);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -67,13 +68,13 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
       const openApiFiles = await findOpenApiFiles(repo.absPath);
       for (const file of openApiFiles) {
         const parsed = await parseOpenApiFile(workspace, repo.id, file);
-        endpoints.push(...parsed.endpoints);
-        warnings.push(...parsed.warnings);
+        appendAll(endpoints, parsed.endpoints);
+        appendAll(warnings, parsed.warnings);
       }
       const env = envByService[repo.id] ?? envByService[path.basename(repo.relPath)] ?? envByService[repo.name] ?? {};
       const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env);
-      calls.push(...extracted.calls);
-      warnings.push(...extracted.warnings);
+      appendAll(calls, extracted.calls);
+      appendAll(warnings, extracted.warnings);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("repo-ingest", `Failed to ingest repository: ${message}`, repo.relPath));
