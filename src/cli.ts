@@ -18,6 +18,7 @@ import { runMcpServer } from "./mcp/server.js";
 import { analyzePrImpact } from "./pr-impact/analyze.js";
 import { formatPrImpactMarkdown } from "./pr-impact/format.js";
 import { changedFilesFromGitRange, parseFilesFlag, readDiffFiles } from "./pr-impact/parse.js";
+import { runSync } from "./sync/cli.js";
 import { isInside, sameFile } from "./util/fs.js";
 import { writeVault } from "./vault/render.js";
 
@@ -42,6 +43,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     }
 
     switch (command) {
+      case "sync":
+        return await runSync(args.slice(1), io, runCli);
       case "ingest":
         return await runIngest(args.slice(1), io);
       case "blast-radius":
@@ -715,6 +718,7 @@ function helpText(): string {
   return `RepoAtlas — firm-level multi-repo architecture vault
 
 Usage:
+  repo-atlas sync [--config <repo-atlas.yaml>] [--workspace <dir>] [--out <dir>] [--vault <dir>] [--html <file.html>] [--only name1,name2] [--concurrency <n>] [--dry-run] [--ingest] [--export-html] [--json]
   repo-atlas ingest <workspace> --out <vault> [--force]
   repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
   repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]

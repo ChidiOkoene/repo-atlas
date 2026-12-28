@@ -1,0 +1,19 @@
+# Fictional Harbor Market repositories for local RepoAtlas sync demos.
+# These URLs are examples only and are not real company remotes.
+version: 1
+workspace: ./workspace
+vault: ./vault
+html: ./vault/atlas.html
+repos:
+  - name: gateway
+    url: https://git.example/harbor-market/gateway.git
+    ref: main
+    depth: 1
+  - name: orders
+    url: https://git.example/harbor-market/orders.git
+    ref: main
+  - name: payments
+    url: git@git.example:harbor-market/payments.git
+  - name: notifications
+    url: ssh://git@git.example/harbor-market/notifications.git
+    depth: 0

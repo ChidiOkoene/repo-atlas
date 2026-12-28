@@ -32,6 +32,9 @@ export {
 export { runMcpServer } from "./mcp/server.js";
 export { analyzePrImpact } from "./pr-impact/analyze.js";
 export { formatPrImpactMarkdown } from "./pr-impact/format.js";
+export { loadRepoAtlasConfig, parseRepoAtlasConfig, resolveConfigPath } from "./sync/config.js";
+export { redactSecrets, redactUrl } from "./sync/redact.js";
+export type { RepoAtlasConfig, RepoAtlasRepoConfig, SyncReport } from "./sync/types.js";
 export { formatGithubPrComment, riskMeetsThreshold } from "./github-action/comment.js";
 export { GitHubCommentClient, isStickyCommentBody } from "./github-action/github.js";
 export { runGithubAction } from "./github-action/run.js";

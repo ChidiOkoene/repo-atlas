@@ -1,7 +1,7 @@
 {
   "name": "repo-atlas",
   "version": "0.1.0",
-  "description": "Firm-level multi-repo onboarding and architecture platform. Ingest, graph, vault, blast-radius, drift, MCP, PR impact CLI, GitHub Action, Protobuf/GraphQL/Terraform extractors, and HTML explorer.",
+  "description": "Firm-level multi-repo onboarding and architecture platform. Sync, ingest, graph, vault, blast-radius, drift, MCP, PR impact CLI, GitHub Action, Protobuf/GraphQL/Terraform extractors, and HTML explorer.",
   "license": "MIT",
   "type": "module",
   "bin": {
