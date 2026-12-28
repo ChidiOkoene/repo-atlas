@@ -32,3 +32,7 @@ export {
 export { runMcpServer } from "./mcp/server.js";
 export { analyzePrImpact } from "./pr-impact/analyze.js";
 export { formatPrImpactMarkdown } from "./pr-impact/format.js";
+export { formatGithubPrComment, riskMeetsThreshold } from "./github-action/comment.js";
+export { GitHubCommentClient } from "./github-action/github.js";
+export { runGithubAction } from "./github-action/run.js";
+export { STICKY_MARKER, GITHUB_COMMENT_MAX_CHARS } from "./github-action/types.js";

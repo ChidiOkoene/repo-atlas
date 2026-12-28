@@ -1,0 +1,91 @@
+name: RepoAtlas PR impact
+description: Comment pull requests with blast-radius and architecture drift from RepoAtlas.
+author: RepoAtlas
+branding:
+  icon: git-pull-request
+  color: blue
+
+inputs:
+  graph:
+    description: Path to atlas-graph.json. Required unless workspace is provided to ingest on the fly.
+    required: false
+    default: ""
+  workspace:
+    description: Optional workspace directory to ingest before analyzing.
+    required: false
+    default: ""
+  base-ref:
+    description: Git ref for the pull request base. Defaults to the pull request base SHA, with a safe fallback in the runner.
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+  head-ref:
+    description: Git ref for the pull request head. Defaults to the pull request head SHA, with a safe fallback in the runner.
+    required: false
+    default: ${{ github.event.pull_request.head.sha }}
+  previous-graph:
+    description: Optional previous atlas-graph.json path used to include an architecture drift summary in the same comment.
+    required: false
+    default: ""
+  fail-on-risk:
+    description: Optional risk threshold. Use high or medium to fail the check when PR impact meets or exceeds that level. Leave empty to disable.
+    required: false
+    default: ""
+  comment-mode:
+    description: sticky updates the existing RepoAtlas comment, new always creates a comment, none writes summary and outputs only.
+    required: false
+    default: sticky
+  github-token:
+    description: Token used to read and write pull request comments.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  risk:
+    description: Pull request impact risk level (low, medium, or high).
+    value: ${{ steps.repo-atlas.outputs.risk }}
+  touched-services:
+    description: Comma-separated services touched by the pull request.
+    value: ${{ steps.repo-atlas.outputs.touched-services }}
+  downstream-services:
+    description: Comma-separated direct and transitive downstream services.
+    value: ${{ steps.repo-atlas.outputs.downstream-services }}
+  comment-id:
+    description: ID of the created or updated pull request comment, if any.
+    value: ${{ steps.repo-atlas.outputs.comment-id }}
+  report-path:
+    description: Path to the Markdown report written by the action.
+    value: ${{ steps.repo-atlas.outputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Node.js
+      shell: bash
+      run: |
+        if ! command -v node >/dev/null 2>&1; then
+          echo "RepoAtlas requires Node.js 20 or newer on PATH."
+          exit 1
+        fi
+        node -e "const major = Number(process.versions.node.split('.')[0]); if (major < 20) { console.error('RepoAtlas requires Node.js 20 or newer.'); process.exit(1); }"
+    - name: Build RepoAtlas
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        if [ ! -f dist/github-action/main.js ]; then
+          npm ci
+          npm run build
+        fi
+    - name: Analyze pull request impact
+      id: repo-atlas
+      shell: bash
+      env:
+        REPO_ATLAS_GRAPH: ${{ inputs.graph }}
+        REPO_ATLAS_WORKSPACE: ${{ inputs.workspace }}
+        REPO_ATLAS_BASE_REF: ${{ inputs.base-ref }}
+        REPO_ATLAS_HEAD_REF: ${{ inputs.head-ref }}
+        REPO_ATLAS_PREVIOUS_GRAPH: ${{ inputs.previous-graph }}
+        REPO_ATLAS_FAIL_ON_RISK: ${{ inputs.fail-on-risk }}
+        REPO_ATLAS_COMMENT_MODE: ${{ inputs.comment-mode }}
+        REPO_ATLAS_GITHUB_TOKEN: ${{ inputs.github-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node "${GITHUB_ACTION_PATH}/dist/github-action/main.js"

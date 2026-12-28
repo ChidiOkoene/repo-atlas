@@ -11,6 +11,8 @@ import { loadExportSource } from "./export/load.js";
 import { findOverwriteConflict } from "./export/paths.js";
 import { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
 import { buildGraph, isAtlasGraph } from "./graph/build.js";
+import { parseCommentMode, parseFailOnRisk } from "./github-action/inputs.js";
+import { runGithubAction } from "./github-action/run.js";
 import { discoverRepos } from "./ingest/discover.js";
 import { ingestWorkspace } from "./ingest/pipeline.js";
 import { runMcpServer } from "./mcp/server.js";
@@ -53,6 +55,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
         return await runMcp(args.slice(1), io);
       case "pr-impact":
         return await runPrImpact(args.slice(1), io);
+      case "pr-comment":
+        return await runPrComment(args.slice(1), io);
       default:
         io.stderr.write(`Unknown command: ${command}\n\n${helpText()}`);
         return 1;
@@ -393,6 +397,44 @@ async function runPrImpact(args: string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+async function runPrComment(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(helpText());
+    return 0;
+  }
+
+  try {
+    const graph = flagValue(args, "--graph") ?? "";
+    const workspace = flagValue(args, "--workspace") ?? "";
+    const previousGraph = flagValue(args, "--previous-graph") ?? "";
+    const baseRef = flagValue(args, "--base-ref") ?? "";
+    const headRef = flagValue(args, "--head-ref") ?? "";
+    const repoRoot = flagValue(args, "--repo-root") ?? process.cwd();
+    const reportPath = flagValue(args, "--out") ?? "";
+    const commentMode = parseCommentMode(flagValue(args, "--comment-mode") ?? "none");
+    const failOnRisk = parseFailOnRisk(flagValue(args, "--fail-on-risk") ?? "");
+
+    return await runGithubAction({
+      io,
+      inputs: {
+        graph,
+        workspace,
+        previousGraph,
+        commentMode,
+        failOnRisk,
+        repoRoot,
+        ...(baseRef ? { baseRef } : {}),
+        ...(headRef ? { headRef } : {}),
+        ...(reportPath ? { reportPath } : {}),
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`${message}\n`);
+    return 1;
+  }
+}
+
 function sameFile(left: string, right: string): boolean {
   const leftAbs = path.resolve(left);
   const rightAbs = path.resolve(right);
@@ -632,6 +674,7 @@ Usage:
   repo-atlas mcp --graph <atlas-graph.json>
   repo-atlas mcp --vault <vault-dir>
   repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
+  repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--base-ref <ref>] [--head-ref <ref>] [--previous-graph <atlas-graph.json>] [--fail-on-risk high|medium] [--comment-mode sticky|new|none] [--out <file>]
   repo-atlas --help
 `;
 }
