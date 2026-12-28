@@ -7,7 +7,7 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, **Milestone 3a**, and **Milestone 3b**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, extracts Protobuf/gRPC, GraphQL, and Terraform contracts, and exports a self-contained HTML Atlas Explorer.
+This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, **Milestone 3a**, and **Milestone 3b**: a working local CLI that syncs repositories from `repo-atlas.yaml`, scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, extracts Protobuf/gRPC, GraphQL, and Terraform contracts, and exports a self-contained HTML Atlas Explorer.
 
 ## Current status
 
@@ -19,7 +19,8 @@ Implemented now:
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
-- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas export-html`, `repo-atlas mcp`, and `repo-atlas pr-impact`
+- CLI: `repo-atlas sync`, `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas export-html`, `repo-atlas mcp`, and `repo-atlas pr-impact`
+- Config-driven multi-repo sync from `repo-atlas.yaml` / `.yml` / `.json`, including optional `ingest` and `export-html` chaining
 - Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
 - Read-only stdio MCP server with tools for listing services, service overviews, blast radius, path tracing, shared contracts, and architecture search
 - PR-diff blast-radius analysis from `--files`, a unified diff, or a git range, with Markdown or JSON output
@@ -43,6 +44,15 @@ npm install
 npm run build
 npm test
 ```
+
+Sync repositories listed in a manifest, then ingest:
+
+```bash
+node dist/cli.js sync --config examples/repo-atlas.yaml --workspace ./workspace --dry-run
+node dist/cli.js sync --config ./repo-atlas.yaml --ingest --export-html
+```
+
+`repo-atlas.yaml` lists each repository `url`, optional `name`, `ref`, and `depth` (`1` by default, `0` for a full clone). `--workspace` / `--out` override the manifest workspace. `--only name1,name2` syncs a subset. Existing checkouts are fetched and fast-forwarded only when the working tree is clean; dirty trees and non-git directories are left untouched. Credentials embedded in git URLs are redacted from logs and JSON output.
 
 Ingest the sample firm and write a vault:
 
@@ -159,6 +169,8 @@ Each child directory with a recognized manifest is treated as a service reposito
 - `notifications` — Kafka worker
 
 It exists only to exercise ingest, vault generation, blast radius, drift detection, MCP queries, PR impact analysis, and HTML export. It is not a production system.
+
+`examples/repo-atlas.yaml` is a fictional multi-repo sync manifest for Harbor Market-style services. The URLs are examples only.
 
 `examples/cedar-relay` is a second fictional fixture for Milestone 3a:
 

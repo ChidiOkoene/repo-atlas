@@ -32,3 +32,6 @@ export {
 export { runMcpServer } from "./mcp/server.js";
 export { analyzePrImpact } from "./pr-impact/analyze.js";
 export { formatPrImpactMarkdown } from "./pr-impact/format.js";
+export { loadRepoAtlasConfig, parseRepoAtlasConfig, resolveConfigPath } from "./sync/config.js";
+export { redactSecrets, redactUrl } from "./sync/redact.js";
+export type { RepoAtlasConfig, RepoAtlasRepoConfig, SyncReport } from "./sync/types.js";

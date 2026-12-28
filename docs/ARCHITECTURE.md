@@ -1,6 +1,6 @@
 # RepoAtlas architecture
 
-This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 2b adds a read-only MCP stdio server, PR-diff blast-radius analysis, and GitHub Actions CI. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors. Milestone 3b adds a self-contained HTML Atlas Explorer.
+This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 2b adds a read-only MCP stdio server, PR-diff blast-radius analysis, and GitHub Actions CI. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors. Milestone 3b adds a self-contained HTML Atlas Explorer. Config-driven `repo-atlas sync` clones or updates the repositories listed in `repo-atlas.yaml` before ingest.
 
 RepoAtlas is a **local, static, multi-repo architecture compiler**. It reads a workspace of service repositories plus shared infrastructure configs and writes two artifacts:
 
@@ -42,7 +42,8 @@ workspace directory
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, `drift`, `export-html`, `mcp`, and `pr-impact`, call the pipeline, write files or print reports |
+| CLI | `src/cli.ts` | Parse `sync`, `ingest`, `blast-radius`, `drift`, `export-html`, `mcp`, and `pr-impact`, call the pipeline, write files or print reports |
+| Sync | `src/sync/` | Load `repo-atlas.yaml`, clone or fast-forward listed repos with argument-safe git, optionally chain ingest and HTML export |
 | Domain model | `src/domain/` | Shared types and stable IDs |
 | Ingestion | `src/ingest/` | Workspace discovery and deterministic extractors |
 | Contract extractors | `src/extractors/` | Linear-time Protobuf/gRPC, GraphQL, and Terraform parsers |
@@ -250,6 +251,7 @@ Unmatched files are reported as warnings. `--out` refuses to overwrite the input
 ## CLI
 
 ```text
+repo-atlas sync [--config <repo-atlas.yaml>] [--workspace <dir>] [--ingest] [--export-html]
 repo-atlas ingest <workspace> --out <vault>
 repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
 repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
@@ -259,12 +261,12 @@ repo-atlas mcp --vault <vault-dir>
 repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
 ```
 
-`ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius`, `drift`, `mcp`, and `pr-impact` read graph JSON; they do not re-scan the workspace. `export-html` reads a vault or graph file and writes one offline HTML explorer. `--out` refuses to overwrite the input graph or any file inside the input vault, including symlink and hardlink aliases.
+`sync` reads `repo-atlas.yaml` and clones or fast-forwards each listed repository into a workspace using `execFile` argument arrays. It refuses dirty or non-git destinations, rejects path traversal in repo names, and redacts credentials in logs. `--ingest` and `--export-html` chain the existing vault and explorer writers after a successful sync. `ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius`, `drift`, `mcp`, and `pr-impact` read graph JSON; they do not re-scan the workspace. `export-html` reads a vault or graph file and writes one offline HTML explorer. `--out` refuses to overwrite the input graph or any file inside the input vault, including symlink and hardlink aliases.
 
 ## Key tradeoffs
 
 1. **Static heuristics over compilers.** Milestone 1 favors a working multi-language scan with evidence over perfect call-graph accuracy. The cost is false negatives and occasional coarse `depends-on` edges.
-2. **Workspace directories over Git hosting APIs.** The unit of ingest is a local folder of repos. Cloning from GitHub/GitLab is out of scope.
+2. **Workspace directories over Git hosting APIs.** The unit of ingest is a local folder of repos. `sync` clones from git remotes listed in `repo-atlas.yaml`; it does not call GitHub/GitLab hosting APIs.
 3. **Single JSON snapshot over a database.** Graphs are files. That keeps the vault portable and makes tests easy. It postpones incremental indexing.
 4. **Generated onboarding docs over hand-authored ARDs.** Generation guarantees coverage and evidence links. Humans still need to edit tone, ownership, and operational nuance.
 5. **Broker and topic as the same node kind.** Simpler Milestone 1 schema; weaker for "which cluster owns this topic?" questions.
