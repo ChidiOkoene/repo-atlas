@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { link, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -49,6 +50,23 @@ describe("pr-impact", () => {
     expect(json.unmatchedFiles).toContain("README.md");
     expect(["medium", "high"]).toContain(json.risk);
     expect(io.stderr).toContain("unmatched files");
+  });
+
+  it("reads a unified diff from stdin when --diff is -", async () => {
+    const { vaultDir } = await ingestFixture();
+    const graphPath = path.join(vaultDir, "atlas-graph.json");
+    const diffText = await readFile(path.join(repoRoot, "tests", "fixtures", "pr-impact.diff"), "utf8");
+    const result = await runBuiltCli(["pr-impact", graphPath, "--diff", "-", "--json"], diffText);
+    expect(result.code).toBe(0);
+    expect(result.stderr).not.toContain("Missing value for --diff");
+    const json = JSON.parse(result.stdout) as { contractFiles: string[]; unmatchedFiles: string[]; touchedServices: string[] };
+    expect(json.contractFiles).toContain("orders/openapi.yaml");
+    expect(json.unmatchedFiles).toContain("README.md");
+    expect(json.touchedServices).toContain("orders");
+
+    const missing = captureIo();
+    expect(await runCli(["node", "repo-atlas", "pr-impact", graphPath, "--diff", "--json"], missing.io)).toBe(1);
+    expect(missing.stderr).toContain("Missing value for --diff");
   });
 
   it("aggregates multi-service blast radius and supports repeated --files", async () => {
@@ -298,6 +316,36 @@ describe("pr-impact", () => {
     }
   });
 });
+
+async function runBuiltCli(
+  args: string[],
+  stdinText: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  const cliPath = path.join(repoRoot, "dist", "cli.js");
+  if (!existsSync(cliPath)) {
+    execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "pipe" });
+  }
+  return await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath, ...args], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+    child.stdin.end(stdinText);
+  });
+}
 
 function captureIo(): {
   stdout: string;

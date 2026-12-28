@@ -391,7 +391,7 @@ function requiredFlagValue(args: string[], flag: string): { value?: string; erro
     if (arg === flag) {
       seen = true;
       const next = args[i + 1];
-      if (!next || next.startsWith("-")) {
+      if (isMissingFlagValue(flag, next)) {
         return { error: `Missing value for ${flag}` };
       }
       value = next;
@@ -402,6 +402,17 @@ function requiredFlagValue(args: string[], flag: string): { value?: string; erro
     return { error: `Missing value for ${flag}` };
   }
   return value ? { value } : {};
+}
+
+function isMissingFlagValue(flag: string, next: string | undefined): boolean {
+  if (!next) {
+    return true;
+  }
+  // `--diff -` reads a unified diff from stdin; `-` is a value, not a flag.
+  if (flag === "--diff" && next === "-") {
+    return false;
+  }
+  return next.startsWith("-");
 }
 
 function requiredFlagValues(args: string[], flag: string): { values: string[]; error?: string } {
