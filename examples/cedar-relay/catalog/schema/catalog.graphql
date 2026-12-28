@@ -1,0 +1,25 @@
+# Fictional GraphQL schema for the Cedar Relay catalog.
+
+type Item {
+  id: ID!
+  title: String!
+}
+
+type Query {
+  item(id: ID!): Item
+  items(
+    limit: Int
+  ): [Item!]!
+}
+
+extend type Query {
+  featured: [Item!]!
+}
+
+type Mutation {
+  publishItem(id: ID!): Item
+}
+
+type Subscription {
+  itemPublished: Item
+}

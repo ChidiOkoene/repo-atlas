@@ -114,12 +114,12 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "get_shared_contracts",
     description:
-      "List cross-service contracts: HTTP endpoints, queue topics, and shared datastores. Optional service or protocol/kind filter.",
+      "List cross-service contracts: HTTP, gRPC, and GraphQL endpoints, queue topics, and shared datastores. Optional service or protocol/kind filter.",
     inputSchema: {
       type: "object",
       properties: {
         service: { type: "string", description: "Optional service name or ID" },
-        protocol: { type: "string", description: "Optional protocol filter: http, grpc, queue, or db" },
+        protocol: { type: "string", description: "Optional protocol filter: http, grpc, graphql, queue, or db" },
         kind: { type: "string", description: "Alias for protocol" },
       },
       additionalProperties: false,

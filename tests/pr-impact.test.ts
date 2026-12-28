@@ -8,6 +8,8 @@ import { runCli } from "../src/cli.js";
 import { normalizeRepoPath, pathOwnedByRepo } from "../src/graph/paths.js";
 import { analyzePrImpact } from "../src/pr-impact/analyze.js";
 import { parseUnifiedDiffPaths } from "../src/pr-impact/parse.js";
+import { buildGraph } from "../src/graph/build.js";
+import { ingestWorkspace } from "../src/ingest/pipeline.js";
 import { ingestFixture, repoRoot } from "./helpers.js";
 
 describe("pr-impact", () => {
@@ -194,6 +196,28 @@ describe("pr-impact", () => {
     expect(both.downstreamServices).toEqual(expect.arrayContaining(["orders", "notifications"]));
     expect(both.touchedServices).not.toContain("orders");
     expect(both.touchedServices).not.toContain("notifications");
+  });
+
+  it("recognizes proto, GraphQL, and Terraform files on Cedar Relay", async () => {
+    const graph = buildGraph(await ingestWorkspace(path.join(repoRoot, "examples", "cedar-relay")));
+
+    const proto = analyzePrImpact(graph, ["catalog/proto/catalog.proto"]);
+    expect(proto.touchedServices).toEqual(["catalog"]);
+    expect(proto.contractFiles).toEqual(["catalog/proto/catalog.proto"]);
+    expect(proto.downstreamServices).toEqual(expect.arrayContaining(["storefront"]));
+    expect(proto.contracts.some((line) => line.includes("catalog exposes GetItem CatalogService/GetItem"))).toBe(true);
+
+    const graphql = analyzePrImpact(graph, ["catalog/schema/catalog.graphql"]);
+    expect(graphql.touchedServices).toEqual(["catalog"]);
+    expect(graphql.contractFiles).toEqual(["catalog/schema/catalog.graphql"]);
+
+    const gql = analyzePrImpact(graph, ["catalog/schema/extra.gql"]);
+    expect(gql.contractFiles).toEqual(["catalog/schema/extra.gql"]);
+
+    const terraform = analyzePrImpact(graph, ["infra/main.tf"]);
+    expect(terraform.infraFiles).toEqual(["infra/main.tf"]);
+    expect(terraform.touchedServices).toEqual(["catalog"]);
+    expect(terraform.evidenceFiles).toEqual(["infra/main.tf"]);
   });
 
   it("maps shared infra files only to services that file defines", async () => {

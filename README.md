@@ -7,14 +7,14 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1**, **Milestone 2a**, and **Milestone 2b**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, and maps a PR diff onto downstream blast radius.
+This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, and **Milestone 3a**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, and extracts Protobuf/gRPC, GraphQL, and Terraform contracts.
 
 ## Current status
 
 Implemented now:
 
 - Multi-repo workspace discovery from package manifests (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles), including shallow nested manifests and npm/pnpm/yarn/turbo workspace packages
-- Deterministic static ingestion of workspace and repo-local Compose files, Kubernetes YAML, OpenAPI specs, and source-level HTTP / queue / datastore references
+- Deterministic static ingestion of workspace and repo-local Compose files, Kubernetes YAML, OpenAPI specs, Protobuf/gRPC services, GraphQL schemas, Terraform resources, and source-level HTTP / gRPC / queue / datastore references
 - File path + line evidence on extracted edges
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
@@ -24,11 +24,10 @@ Implemented now:
 - Read-only stdio MCP server with tools for listing services, service overviews, blast radius, path tracing, shared contracts, and architecture search
 - PR-diff blast-radius analysis from `--files`, a unified diff, or a git range, with Markdown or JSON output
 - GitHub Actions CI on Node 20 and 22
-- Fictional Harbor Market fixture under `examples/harbor-market` and automated tests
+- Fictional Harbor Market fixture under `examples/harbor-market`, Cedar Relay fixture under `examples/cedar-relay`, and automated tests
 
 Not implemented yet (planned for later milestones):
 
-- Deep Terraform, protobuf, and gRPC extraction
 - Runtime tracing, service execution, or production telemetry
 - Auth, multi-tenant hosting, or a web UI
 
@@ -148,6 +147,14 @@ Each child directory with a recognized manifest is treated as a service reposito
 - `notifications` — Kafka worker
 
 It exists only to exercise ingest, vault generation, blast radius, drift detection, MCP queries, and PR impact analysis. It is not a production system.
+
+`examples/cedar-relay` is a second fictional fixture for Milestone 3a:
+
+- `catalog` — Protobuf/gRPC and GraphQL contracts
+- `storefront` — gRPC client of `catalog`
+- `infra/main.tf` — Postgres, SQS, SNS, Pub/Sub, and a Kubernetes deployment
+
+It is not a production system.
 
 ## Architecture
 
