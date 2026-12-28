@@ -11,7 +11,11 @@ export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const fixtureWorkspace = path.join(repoRoot, "examples", "harbor-market");
 
 export async function ingestFixture(): Promise<{ graph: AtlasGraph; vaultDir: string }> {
-  const inventory = await ingestWorkspace(fixtureWorkspace);
+  return ingestWorkspaceFixture(fixtureWorkspace);
+}
+
+export async function ingestWorkspaceFixture(workspace: string): Promise<{ graph: AtlasGraph; vaultDir: string }> {
+  const inventory = await ingestWorkspace(workspace);
   const graph = buildGraph(inventory);
   const vaultDir = await mkdtemp(path.join(os.tmpdir(), "repo-atlas-"));
   await writeVault(graph, vaultDir);

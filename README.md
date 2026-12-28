@@ -7,7 +7,7 @@ It is built to ingest a company's service repositories and infrastructure config
 1. **Human onboarding and living architecture.** Cross-service Architecture Reference Documents (ARDs), drift detection, and per-service first-week guides.
 2. **Agent and ops interfaces.** A queryable cross-repo graph, structured JSON for coding agents, PR blast-radius analysis, and an operational dependency graph.
 
-This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, and **Milestone 3a**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, and extracts Protobuf/gRPC, GraphQL, and Terraform contracts.
+This repository currently implements **Milestone 1**, **Milestone 2a**, **Milestone 2b**, **Milestone 3a**, and **Milestone 3b**: a working local CLI that scans a workspace, builds `atlas-graph.json`, writes an Obsidian/Git-friendly vault, answers service-level blast-radius queries, reports architecture drift, serves a read-only MCP interface for coding agents, maps a PR diff onto downstream blast radius, extracts Protobuf/gRPC, GraphQL, and Terraform contracts, and exports a self-contained HTML Atlas Explorer.
 
 ## Current status
 
@@ -19,17 +19,18 @@ Implemented now:
 - Structured ingest warnings for skipped folders, malformed files, sanitized names, and ID collisions
 - Normalized `atlas-graph.json` with services, datastores, queues/topics, external APIs, and typed edges
 - Vault generation: firm index, `ARD.md` with Mermaid diagrams, contract matrix, per-service overview, dependency/blast-radius pages, and `FIRST-WEEK-GUIDE.md`
-- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas mcp`, and `repo-atlas pr-impact`
+- CLI: `repo-atlas ingest`, `repo-atlas blast-radius`, `repo-atlas drift`, `repo-atlas export-html`, `repo-atlas mcp`, and `repo-atlas pr-impact`
 - Architecture drift detection between two `atlas-graph.json` snapshots, including automatic `DRIFT.md` generation when re-ingesting into an existing vault
 - Read-only stdio MCP server with tools for listing services, service overviews, blast radius, path tracing, shared contracts, and architecture search
 - PR-diff blast-radius analysis from `--files`, a unified diff, or a git range, with Markdown or JSON output
+- Self-contained HTML Atlas Explorer (`export-html`) with an interactive SVG graph, blast-radius highlighting, contracts table, onboarding guides, and optional drift view
 - GitHub Actions CI on Node 20 and 22
 - Fictional Harbor Market fixture under `examples/harbor-market`, Cedar Relay fixture under `examples/cedar-relay`, and automated tests
 
 Not implemented yet (planned for later milestones):
 
 - Runtime tracing, service execution, or production telemetry
-- Auth, multi-tenant hosting, or a web UI
+- Auth, multi-tenant hosting, or a hosted web UI
 
 Extraction is static and heuristic. It does not compile or run the scanned services. False negatives are expected for highly dynamic clients, generated code, and unconventional config layouts.
 
@@ -94,6 +95,16 @@ node dist/cli.js pr-impact ./vault/atlas-graph.json --diff ./pr.diff --json
 node dist/cli.js pr-impact ./vault/atlas-graph.json --git-range origin/main..HEAD --repo-root . --out ./pr-impact.md
 ```
 
+Export a vault, or a standalone graph file, to a single offline HTML explorer:
+
+```bash
+node dist/cli.js export-html ./vault
+node dist/cli.js export-html ./vault --out ./atlas.html
+node dist/cli.js export-html --graph ./vault/atlas-graph.json --out ./atlas.html
+```
+
+Open the generated file in a browser via `file://`. The explorer embeds the graph, `DRIFT.md` when present, and per-service `FIRST-WEEK-GUIDE.md` / `README.md` content. It does not load scripts, styles, or fonts from the network.
+
 Optional flags:
 
 ```bash
@@ -112,6 +123,7 @@ vault/
   CONTRACTS.md              # shared contract matrix
   DRIFT.md                  # architecture drift versus the previous snapshot
   atlas-graph.json          # normalized graph with evidence
+  atlas.html                # optional HTML explorer from export-html
   services/<service>/
     README.md               # architecture overview
     DEPENDENCIES.md         # upstream/downstream + blast radius
@@ -146,7 +158,7 @@ Each child directory with a recognized manifest is treated as a service reposito
 - `payments` — charges, Postgres, Redis, `payment.completed`, external HTTP API
 - `notifications` — Kafka worker
 
-It exists only to exercise ingest, vault generation, blast radius, drift detection, MCP queries, and PR impact analysis. It is not a production system.
+It exists only to exercise ingest, vault generation, blast radius, drift detection, MCP queries, PR impact analysis, and HTML export. It is not a production system.
 
 `examples/cedar-relay` is a second fictional fixture for Milestone 3a:
 

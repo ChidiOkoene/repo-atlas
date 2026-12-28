@@ -17,6 +17,9 @@ export { analyzeBlastRadius, formatBlastRadius } from "./graph/blast-radius.js";
 export { diffGraphs, baselineDriftReport } from "./drift/diff.js";
 export { formatDriftMarkdown, formatDriftText } from "./drift/format.js";
 export { writeVault } from "./vault/render.js";
+export { renderAtlasHtml, writeAtlasHtml } from "./export/html.js";
+export { loadExportSource } from "./export/load.js";
+export { serializeForHtml } from "./export/serialize.js";
 export { runCli } from "./cli.js";
 export {
   getBlastRadiusQuery,

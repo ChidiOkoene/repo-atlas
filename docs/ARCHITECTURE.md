@@ -1,6 +1,6 @@
 # RepoAtlas architecture
 
-This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 2b adds a read-only MCP stdio server, PR-diff blast-radius analysis, and GitHub Actions CI. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors.
+This document describes the current design: what exists in the codebase today, how the pieces fit together, and which decisions are still open. Milestone 1 delivered ingest, graph, vault, and blast radius. Milestone 2a adds deterministic architecture drift detection. Milestone 2b adds a read-only MCP stdio server, PR-diff blast-radius analysis, and GitHub Actions CI. Milestone 3a adds linear-time Protobuf/gRPC, GraphQL, and Terraform extractors. Milestone 3b adds a self-contained HTML Atlas Explorer.
 
 RepoAtlas is a **local, static, multi-repo architecture compiler**. It reads a workspace of service repositories plus shared infrastructure configs and writes two artifacts:
 
@@ -42,7 +42,7 @@ workspace directory
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, `drift`, `mcp`, and `pr-impact` |
+| CLI | `src/cli.ts` | Parse `ingest`, `blast-radius`, `drift`, `export-html`, `mcp`, and `pr-impact`, call the pipeline, write files or print reports |
 | Domain model | `src/domain/` | Shared types and stable IDs |
 | Ingestion | `src/ingest/` | Workspace discovery and deterministic extractors |
 | Contract extractors | `src/extractors/` | Linear-time Protobuf/gRPC, GraphQL, and Terraform parsers |
@@ -53,6 +53,7 @@ workspace directory
 | MCP server | `src/mcp/` | Stdio JSON-RPC tools over a loaded graph |
 | PR impact | `src/pr-impact/` | Map changed files or a diff onto services and downstream consumers |
 | Vault renderer | `src/vault/` | Mermaid diagrams and Markdown vault pages |
+| HTML exporter | `src/export/` | Self-contained Atlas Explorer with XSS-safe embedded vault data |
 
 The public library surface is `src/index.ts`. The CLI is a thin adapter over that surface.
 
@@ -252,12 +253,13 @@ Unmatched files are reported as warnings. `--out` refuses to overwrite the input
 repo-atlas ingest <workspace> --out <vault>
 repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
 repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
+repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.json>]
 repo-atlas mcp --graph <atlas-graph.json>
 repo-atlas mcp --vault <vault-dir>
 repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
 ```
 
-`ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius`, `drift`, `mcp`, and `pr-impact` read graph JSON; they do not re-scan the workspace.
+`ingest` writes the vault, including `atlas-graph.json` and `DRIFT.md`. `blast-radius`, `drift`, `mcp`, and `pr-impact` read graph JSON; they do not re-scan the workspace. `export-html` reads a vault or graph file and writes one offline HTML explorer. `--out` refuses to overwrite the input graph or any file inside the input vault, including symlink and hardlink aliases.
 
 ## Key tradeoffs
 
@@ -266,7 +268,7 @@ repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-fil
 3. **Single JSON snapshot over a database.** Graphs are files. That keeps the vault portable and makes tests easy. It postpones incremental indexing.
 4. **Generated onboarding docs over hand-authored ARDs.** Generation guarantees coverage and evidence links. Humans still need to edit tone, ownership, and operational nuance.
 5. **Broker and topic as the same node kind.** Simpler Milestone 1 schema; weaker for "which cluster owns this topic?" questions.
-6. **Library + CLI, plus a local MCP stdio adapter.** Agents can shell out, import the package, or attach the read-only MCP server. There is no authn, tenancy, or UI.
+6. **Library + CLI, plus a local MCP stdio adapter and a static HTML explorer.** Agents can shell out, import the package, or attach the read-only MCP server. `export-html` writes a local file; there is no authn, tenancy, or hosted UI.
 
 ## Open decisions
 
