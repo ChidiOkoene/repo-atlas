@@ -107,6 +107,7 @@ export interface Edge {
   resource?: string;
   confidence?: number;
   inferred?: boolean;
+  reason?: string;
   evidence: Evidence[];
 }
 
@@ -283,6 +284,7 @@ export interface RawCall {
   access?: "read" | "write";
   resource?: string;
   confidence?: number;
+  reason?: string;
   evidence: Evidence;
 }
 
