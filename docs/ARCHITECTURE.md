@@ -103,7 +103,7 @@ This is a Milestone 1 simplification. A later model should separate Broker from 
 
 ### Datastore
 
-An open `datastoreKind` string. Built-in detectors currently cover Postgres, Redis, MySQL, MongoDB, DynamoDB, MSSQL, SQLite, Qdrant, and BigQuery. Third parties can register more detectors with `registerDatastoreDetector()`. Discovered from images, connection URLs, client construction sites, env-var patterns, and Terraform resources. Each detector also carries a layer tag (`ingestion`, `storage`, `processing`, `serving`).
+An open `datastoreKind` string. Built-in detectors currently cover Postgres, Redis, MySQL, MongoDB, DynamoDB, MSSQL, SQLite, Qdrant, BigQuery, GCS, S3, and object-store. Third parties can register more detectors with `registerDatastoreDetector()`. Discovered from images, connection URLs, client construction sites, env-var patterns, and Terraform resources. Each detector also carries a layer tag (`ingestion`, `storage`, `processing`, `serving`).
 
 ### External
 
@@ -164,9 +164,10 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
    - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, …) resolved through Compose/K8s env
    - queue publish/subscribe topic literals
-   - datastore URLs, env-var patterns, and client constructors from the open detector registry (including Qdrant and BigQuery)
-10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence. Each operation is bound to a datastore detected in that same file. Prisma uses the `schema.prisma` provider rather than a Postgres default.
-11. **Return `IngestInventory`.** No graph merging happens here.
+   - datastore URLs, env-var patterns, and client constructors from the open detector registry (including Qdrant, BigQuery, GCS, S3, and object-store)
+10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence. Each operation is bound to a datastore detected in that same file. Prisma uses the `schema.prisma` provider rather than a Postgres default. Object-store writes and reads use bucket or prefix resources, or shared raw-store config names.
+11. **Infer producer-to-consumer object-store edges** when two services write and read the same bucket or prefix, or share `RAW_STORE_BACKEND`, `RAW_STORE_ROOT`, or `MANIFEST_ROOT`.
+12. **Return `IngestInventory`.** No graph merging happens here.
 
 Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning.
 
@@ -181,8 +182,8 @@ Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.
 3. Register hostname aliases (`orders`, `orders.default.svc`, package names).
 4. Convert `depends_on` and env host references into edges.
 5. Convert source calls into typed edges, creating topic or external nodes when needed.
-6. Deduplicate edges by `(from, to, kind, contract)` and accumulate evidence.
-7. Infer a data edge from service A to service B when A writes a resource that B reads. Record `confidence`, `resource`, `inferred: true`, and combined evidence.
+6. Infer service-to-service data edges when one service writes a resource another service reads, including shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, and combined evidence.
+7. Deduplicate edges by `(from, to, kind, contract)` and accumulate evidence.
 8. Apply workspace `repo-atlas.yaml` overrides that add, remove, or relabel edges and layers.
 9. Assign layers: ingestion, processing, storage, serving.
 
