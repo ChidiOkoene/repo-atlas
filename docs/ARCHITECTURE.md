@@ -152,7 +152,7 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 `ingestWorkspace()` in `src/ingest/pipeline.ts`:
 
 1. **Resolve workspace** and optional `atlas.config.json` (`firm` name).
-2. **Discover repositories.** Immediate child directories with a known manifest become services. Directory name is the service identity; package name is an alias.
+2. **Discover repositories.** Immediate child directories with a known manifest become services. Recognized manifests include `requirements-*.txt`, nested `pyproject.toml`, and `Dockerfile.*`. A git repository root with no recognized manifest is treated as one service. Directory name is the service identity; package name is an alias. Walks skip `.gitignore` matches, common data directories, `*.parquet` / `*.jsonl`, and notebook checkpoints.
 3. **Parse Compose** at the workspace root (`docker-compose.yml`, `compose.yaml`, …). Classify image-only services as datastores or queues. Record env, ports, and `depends_on`.
 4. **Parse Kubernetes YAML** under `k8s/`, `kubernetes/`, `manifests/`, or `deploy/`. Deployments contribute env and ports; Services contribute ports.
 5. **Parse Terraform** (`.tf`) across the workspace with a linear brace scanner. Datastore, queue/topic, and matched service resources become infra hints with `file:line` evidence.
@@ -168,7 +168,7 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence.
 11. **Return `IngestInventory`.** No graph merging happens here.
 
-Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning.
+Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning unless `maxFileBytes` is configured. Ingest emits progress to stderr and caches directory walks for the current run.
 
 Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.config.json` files produce structured warnings and do not abort the rest of the ingest. UTF-8 BOMs are stripped. Binary source files are skipped.
 

@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { isIgnored, parseGitignore, type GitignoreRule } from "./gitignore.js";
 
 /** Skip extractable files larger than this to keep ingest bounded and linear. */
 export const MAX_EXTRACT_BYTES = 2 * 1024 * 1024;
@@ -20,7 +21,56 @@ const SKIP_DIRS = new Set([
   "target",
   ".idea",
   ".vscode",
+  "data",
+  "datasets",
+  "raw",
+  "outputs",
+  ".ipynb_checkpoints",
 ]);
+
+const SKIP_FILE_EXTENSIONS = new Set([".parquet", ".jsonl", ".pyc", ".pyo"]);
+
+export interface WalkOptions {
+  maxFileBytes?: number;
+  onProgress?: (visitedFiles: number, currentPath: string) => void;
+}
+
+interface ScanRuntime {
+  maxFileBytes: number;
+  onProgress?: (visitedFiles: number, currentPath: string) => void;
+}
+
+const walkCache = new Map<string, string[]>();
+let scanRuntime: ScanRuntime = { maxFileBytes: envMaxFileBytes() };
+
+export function configureScan(options: WalkOptions): void {
+  scanRuntime = {
+    maxFileBytes: options.maxFileBytes ?? envMaxFileBytes(),
+    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+  };
+}
+
+export function resetScanRuntime(): void {
+  scanRuntime = { maxFileBytes: envMaxFileBytes() };
+  walkCache.clear();
+}
+
+export function getMaxExtractBytes(): number {
+  return scanRuntime.maxFileBytes;
+}
+
+export function clearWalkCache(): void {
+  walkCache.clear();
+}
+
+function envMaxFileBytes(): number {
+  const raw = process.env.REPO_ATLAS_MAX_FILE_BYTES;
+  if (!raw) {
+    return MAX_EXTRACT_BYTES;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : MAX_EXTRACT_BYTES;
+}
 
 export async function pathExists(target: string): Promise<boolean> {
   try {
@@ -51,6 +101,10 @@ export async function readText(filePath: string): Promise<string> {
 }
 
 export async function readTextIfSource(filePath: string): Promise<string | undefined> {
+  const info = await stat(filePath);
+  if (info.size > getMaxExtractBytes()) {
+    return undefined;
+  }
   const buffer = await readFile(filePath);
   if (isBinaryBuffer(buffer)) {
     return undefined;
@@ -62,7 +116,7 @@ export async function readExtractableText(
   filePath: string,
 ): Promise<{ text: string } | { skip: "binary" | "too-large" }> {
   const info = await stat(filePath);
-  if (info.size > MAX_EXTRACT_BYTES) {
+  if (info.size > getMaxExtractBytes()) {
     return { skip: "too-large" };
   }
   const buffer = await readFile(filePath);
@@ -81,29 +135,81 @@ export async function listDirEntries(dir: string): Promise<Array<{ name: string;
   return entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }));
 }
 
-export async function walkFiles(root: string): Promise<string[]> {
-  const files: string[] = [];
+export async function walkFiles(root: string, options: WalkOptions = {}): Promise<string[]> {
+  const resolved = path.resolve(root);
+  const maxFileBytes = options.maxFileBytes ?? getMaxExtractBytes();
+  let mtime = 0;
+  try {
+    mtime = (await stat(resolved)).mtimeMs;
+  } catch {
+    mtime = 0;
+  }
+  const cacheKey = `${resolved}|${maxFileBytes}|${mtime}`;
+  const cached = walkCache.get(cacheKey);
+  if (cached) {
+    return [...cached];
+  }
 
-  async function visit(current: string): Promise<void> {
-    const entries = await readdir(current, { withFileTypes: true });
+  const files: string[] = [];
+  const rootRules = await loadGitignore(resolved);
+  let visited = 0;
+  const onProgress = options.onProgress ?? scanRuntime.onProgress;
+
+  async function visit(current: string, inherited: GitignoreRule[]): Promise<void> {
+    let entries;
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const localRules = current === resolved ? inherited : [...inherited, ...(await loadGitignore(current))];
     for (const entry of entries) {
       const abs = path.join(current, entry.name);
+      const rel = path.relative(resolved, abs).split(path.sep).join("/");
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) {
+        if (SKIP_DIRS.has(entry.name) || isIgnored(rel, true, localRules)) {
           continue;
         }
-        await visit(abs);
+        await visit(abs, localRules);
         continue;
       }
-      if (entry.isFile()) {
-        files.push(abs);
+      if (!entry.isFile()) {
+        continue;
+      }
+      if (isIgnored(rel, false, localRules) || shouldSkipFile(entry.name)) {
+        continue;
+      }
+      files.push(abs);
+      visited += 1;
+      if (onProgress && visited % 500 === 0) {
+        onProgress(visited, rel);
       }
     }
   }
 
-  await visit(root);
+  await visit(resolved, rootRules);
   files.sort();
-  return files;
+  walkCache.set(cacheKey, files);
+  return [...files];
+}
+
+async function loadGitignore(dir: string): Promise<GitignoreRule[]> {
+  const gitignorePath = path.join(dir, ".gitignore");
+  try {
+    const text = await readFile(gitignorePath, "utf8");
+    return parseGitignore(text);
+  } catch {
+    return [];
+  }
+}
+
+function shouldSkipFile(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".ipynb_checkpoints")) {
+    return true;
+  }
+  const ext = path.extname(lower);
+  return SKIP_FILE_EXTENSIONS.has(ext);
 }
 
 export function toPosix(relPath: string): string {

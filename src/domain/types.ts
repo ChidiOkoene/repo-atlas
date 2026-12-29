@@ -250,6 +250,7 @@ export interface WorkspaceOverrides {
 export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
+  maxFileBytes?: number;
 }
 
 export interface DiscoveredRepo {
