@@ -216,7 +216,8 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - `sync` clones git remotes listed in `repo-atlas.yaml`; it does not call GitHub or GitLab hosting APIs
 - Extraction is static and heuristic. Dynamic SQL, ORM wrappers, generated clients, and resource names built at runtime are often missed
 - Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. It does not parse a full language AST
-- Inferred service-to-service data edges require the same resolved resource name on both the write and the read
+- Inferred service-to-service data edges require a shared normalized resource name and the same or compatible datastore. Unqualified names shorter than 4 characters, and common words such as `data`, `items`, `users`, and `config`, are ignored unless the name is qualified (`schema.table` or `project.dataset.table`)
+- Collection and table names are resolved through same-file module constants when the assignment is a string literal. Runtime values and imported constants from other modules are not followed
 - Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
 - dbt extraction covers `sources`, `ref()`, and model files. Macros, snapshots, seeds, and incremental predicates are not fully modeled
 - Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden

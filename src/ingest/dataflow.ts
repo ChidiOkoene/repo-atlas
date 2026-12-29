@@ -2,6 +2,7 @@ import path from "node:path";
 import type { RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
+import { collectModuleConstants, resolveResourceName } from "./resources.js";
 import { asRecord, asString, tryParseYamlDocument } from "./yaml.js";
 
 const WRITE_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
@@ -30,6 +31,8 @@ const RESOURCE_HINTS: RegExp[] = [
   /\btable(?:_name|Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
   /\bbucket(?:_name)?\s*[:=]\s*["']([^"']+)["']/gi,
   /\bdataset(?:Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
+  /\bcollection(?:_name)?\s*[:=]\s*([A-Za-z_][A-Za-z0-9_]*)/gi,
+  /\btable(?:_name|Id|_id)?\s*[:=]\s*([A-Za-z_][A-Za-z0-9_]*)/gi,
 ];
 
 export interface DataflowExtractResult {
@@ -48,14 +51,15 @@ export function tagDatastoreAccess(
     return [];
   }
   const fallbackHint = dbCalls[0]?.targetHint ?? "datastore";
-  const fallbackResource = firstResourceHint(text);
+  const constants = collectModuleConstants(text);
+  const fallbackResource = firstResourceHint(text, constants);
   const tagged: RawCall[] = [];
 
   for (const pattern of WRITE_PATTERNS) {
-    collectAccess(tagged, serviceId, file, text, lines, pattern, "write", fallbackHint, fallbackResource);
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "write", fallbackHint, fallbackResource, constants);
   }
   for (const pattern of READ_PATTERNS) {
-    collectAccess(tagged, serviceId, file, text, lines, pattern, "read", fallbackHint, fallbackResource);
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "read", fallbackHint, fallbackResource, constants);
   }
   return tagged;
 }
@@ -143,11 +147,14 @@ function collectAccess(
   access: "read" | "write",
   fallbackHint: string,
   fallbackResource: string | undefined,
+  constants: Map<string, string>,
 ): void {
   pattern.regex.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.regex.exec(text)) !== null) {
-    const resource = cleanResource(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined) ?? fallbackResource;
+    const resource =
+      cleanResource(resolveResourceName(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined, constants)) ??
+      fallbackResource;
     const line = lines.lineAt(match.index);
     const call: RawCall = {
       fromServiceId: serviceId,
@@ -173,11 +180,11 @@ function collectAccess(
   }
 }
 
-function firstResourceHint(text: string): string | undefined {
+function firstResourceHint(text: string, constants: Map<string, string>): string | undefined {
   for (const pattern of RESOURCE_HINTS) {
     pattern.lastIndex = 0;
     const match = pattern.exec(text);
-    const value = cleanResource(match?.[1]);
+    const value = cleanResource(resolveResourceName(match?.[1], constants));
     if (value) {
       return value;
     }
