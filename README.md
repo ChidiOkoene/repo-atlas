@@ -28,7 +28,7 @@ Single-repo wikis describe one service at a time. Hosted internal developer port
 
 | Capability | What you get |
 | --- | --- |
-| **Multi-repo ingest** | `repo-atlas sync` clones or updates repos listed in `repo-atlas.yaml`. `repo-atlas ingest` scans REST/OpenAPI, Protobuf/gRPC, GraphQL, Kafka/queues, Docker Compose, Kubernetes, Terraform, Qdrant, BigQuery, dbt, and Google Cloud Workflows. |
+| **Multi-repo ingest** | `repo-atlas sync` clones or updates repos listed in `repo-atlas.yaml`. `repo-atlas ingest` scans REST/OpenAPI, Protobuf/gRPC, GraphQL, Kafka/queues, Docker Compose, Kubernetes, Terraform, Qdrant, BigQuery, GCS, S3, dbt, and Google Cloud Workflows. |
 | **Living architecture vault** | Firm-wide `ARD.md`, `CONTRACTS.md`, Mermaid diagrams, and a per-service `FIRST-WEEK-GUIDE.md` onboarding vault. |
 | **Architecture drift** | Re-ingest writes `DRIFT.md`. `repo-atlas drift --fail-on-drift` compares two `atlas-graph.json` snapshots and can fail CI. |
 | **Offline Atlas Explorer** | `repo-atlas export-html` writes one self-contained HTML file with a clickable service graph, blast-radius highlighting, contracts, onboarding, drift, and light/dark themes. |
@@ -192,9 +192,9 @@ my-firm/
 
 Each child directory with a recognized manifest (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles, `dbt_project.yml`) is treated as a service repository. Image-only Compose/Kubernetes workloads such as Postgres, Redis, Kafka, and Qdrant become datastore or queue nodes.
 
-Datastore kinds come from an open detector registry. Built-in detectors currently cover Postgres, MySQL, MongoDB, Redis, SQLite, DynamoDB, MSSQL, Qdrant, and BigQuery. Third parties can register more detectors in process with `registerDatastoreDetector()`.
+Datastore kinds come from an open detector registry. Built-in detectors currently cover Postgres, MySQL, MongoDB, Redis, SQLite, DynamoDB, MSSQL, Qdrant, BigQuery, GCS, S3, and a shared object-store kind for `RAW_STORE_BACKEND`, `RAW_STORE_ROOT`, and `MANIFEST_ROOT`. Third parties can register more detectors in process with `registerDatastoreDetector()`.
 
-When a service writes a named resource that another service reads, RepoAtlas infers a data-flow edge and records confidence plus file/line evidence. Graphs render top to bottom: ingestion, processing (including ML and RAG services), storage, then serving.
+When a service writes a named resource that another service reads, RepoAtlas infers a data-flow edge and records confidence, a reason, and file/line evidence. The same inference applies when two services write and read the same GCS/S3 bucket or prefix, or share raw-store config names. Graphs render top to bottom: ingestion, processing (including ML and RAG services), storage, then serving.
 
 Manual overrides and hostname aliases live in workspace `repo-atlas.yaml`. See [docs/OVERRIDES.md](docs/OVERRIDES.md).
 
@@ -221,7 +221,9 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
 - dbt extraction covers `sources`, `ref()`, and model files. Macros, snapshots, seeds, and incremental predicates are not fully modeled
 - Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden
-- Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, GCS/S3 object layouts, and most SaaS warehouses are not first-class unless added as detectors
+- Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, and most SaaS warehouses are not first-class unless added as detectors
+- Object-store detection covers GCS and S3 clients, `gs://` / `s3://` URIs, bucket/prefix env vars, and shared `RAW_STORE_*` / `MANIFEST_ROOT` config names. It does not list bucket contents, resolve IAM, or follow signed URLs. Prefix matching uses the literal bucket and prefix strings found in source
+- Shared raw-store config without an explicit write or read still produces a lower-confidence inferred edge; producer direction is unknown in that case
 
 ## Development
 

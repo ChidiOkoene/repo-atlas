@@ -19,7 +19,20 @@ describe("open datastore detector registry", () => {
     resetDatastoreDetectorsForTests();
     const kinds = listDatastoreDetectors().map((detector) => detector.kind);
     expect(kinds).toEqual(
-      expect.arrayContaining(["postgres", "mysql", "mongodb", "redis", "sqlite", "dynamodb", "mssql", "qdrant", "bigquery"]),
+      expect.arrayContaining([
+        "postgres",
+        "mysql",
+        "mongodb",
+        "redis",
+        "sqlite",
+        "dynamodb",
+        "mssql",
+        "qdrant",
+        "bigquery",
+        "gcs",
+        "s3",
+        "object-store",
+      ]),
     );
     expect(classifyImage("postgres:16")).toMatchObject({ role: "datastore", datastoreKind: "postgres" });
     expect(classifyImage("mysql:8")).toMatchObject({ role: "datastore", datastoreKind: "mysql" });
