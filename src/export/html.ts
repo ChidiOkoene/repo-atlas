@@ -20,6 +20,7 @@ export function renderAtlasHtml(source: ExportSource): string {
   const firm = source.graph.firm || "RepoAtlas";
   const title = `${firm} · Atlas Explorer`;
   const json = serializeForHtml(payload);
+  const tooLarge = source.graph.warnings.find((item) => item.code === "graph-too-large");
   const css = escapeInlineScript(EXPLORER_CSS);
   const js = escapeInlineScript(EXPLORER_JS);
 
@@ -48,7 +49,7 @@ export function renderAtlasHtml(source: ExportSource): string {
       <button class="tab" type="button" data-tab="onboarding" aria-selected="false">Onboarding</button>
       <button class="tab" type="button" data-tab="drift" id="tab-drift" aria-selected="false">Drift</button>
     </nav>
-    <div class="banner" id="size-banner" hidden></div>
+    <div class="banner" id="size-banner"${tooLarge ? "" : " hidden"}>${tooLarge ? escapeHtmlText(tooLarge.message) : ""}</div>
     <section class="view active" id="view-graph">
       <div class="graph-pane">
         <div class="toolbar">

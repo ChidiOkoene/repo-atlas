@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { parseTerraformText } from "../src/extractors/terraform.js";
 import { buildGraph } from "../src/graph/build.js";
+import { extractDbtCalls } from "../src/ingest/dataflow.js";
 import { ingestWorkspace } from "../src/ingest/pipeline.js";
 import { parseWorkspaceOverrides } from "../src/ingest/overrides.js";
 import { renderAtlasHtml } from "../src/export/html.js";
@@ -108,21 +110,10 @@ SQL = "SELECT id FROM events"
 
     const graph = buildGraph(await ingestWorkspace(workspace));
     expect(graph.services.some((service) => service.name === "warehouse")).toBe(true);
-    expect(
-      graph.edges.some(
-        (edge) => edge.from === "service:warehouse" && edge.kind === "data-read" && edge.resource === "raw.events",
-      ),
-    ).toBe(true);
-    expect(
-      graph.edges.some(
-        (edge) => edge.from === "service:warehouse" && edge.kind === "data-write" && edge.resource === "stg_events",
-      ),
-    ).toBe(true);
-    expect(
-      graph.edges.some(
-        (edge) => edge.from === "service:warehouse" && edge.kind === "data-read" && edge.resource === "stg_events",
-      ),
-    ).toBe(true);
+    const reads = graph.edges.find((edge) => edge.from === "service:warehouse" && edge.kind === "data-read" && !edge.inferred);
+    const writes = graph.edges.find((edge) => edge.from === "service:warehouse" && edge.kind === "data-write");
+    expect(reads?.resources ?? (reads?.resource ? [reads.resource] : [])).toEqual(expect.arrayContaining(["raw.events", "stg_events"]));
+    expect(writes?.resources ?? (writes?.resource ? [writes.resource] : [])).toEqual(expect.arrayContaining(["stg_events", "daily_events"]));
   });
 
   it("applies repo-atlas.yaml overrides to add, remove, and relabel edges and layers", async () => {
@@ -214,6 +205,244 @@ SQL = "SELECT id FROM events"
     const html = renderAtlasHtml(await loadExportSource({ vaultDir }));
     expect(html).toContain("layerOrder");
     expect(html).toContain("ingestion");
+  });
+});
+
+describe("dbt edge aggregation and graph quality", () => {
+  it("aggregates 5,000 dbt source reads into one edge with capped resources and evidence", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "atlas-agg-"));
+    const tables = Array.from({ length: 5000 }, (_, index) => `      - name: t${String(index).padStart(4, "0")}`).join("\n");
+    await writeTree(workspace, {
+      "warehouse/dbt_project.yml": "name: warehouse\nprofile: warehouse\n",
+      "warehouse/profiles.yml": `warehouse:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+`,
+      "warehouse/models/sources.yml": `sources:
+  - name: raw
+    tables:
+${tables}
+`,
+    });
+
+    const graph = buildGraph(await ingestWorkspace(workspace));
+    const reads = graph.edges.filter(
+      (edge) => edge.from === "service:warehouse" && edge.kind === "data-read" && !edge.inferred,
+    );
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.resourceCount).toBe(5000);
+    expect(reads[0]?.resources).toHaveLength(50);
+    expect(reads[0]?.evidence.length).toBeLessThanOrEqual(10);
+    expect(reads[0]?.evidenceCount).toBe(5000);
+    expect(reads[0]?.resource).toBeUndefined();
+    expect(reads[0]?.id).toBe("edge:service:warehouse->datastore:postgres:data-read");
+    expect(reads[0]?.resources).toEqual([...(reads[0]?.resources ?? [])].sort((a, b) => a.localeCompare(b)));
+  });
+
+  it("extracts a 20,000-table sources YAML in under 2s and skips generated catalogs by default", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "atlas-perf-"));
+    const tables = Array.from({ length: 20000 }, (_, index) => `      - name: t${String(index).padStart(5, "0")}`).join("\n");
+    const yaml = `sources:
+  - name: raw
+    tables:
+${tables}
+`;
+    await writeTree(workspace, {
+      "warehouse/dbt_project.yml": "name: warehouse\nprofile: warehouse\n",
+      "warehouse/profiles.yml": `warehouse:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+`,
+      "warehouse/models/sources.yml": yaml,
+      "warehouse/catalog/sources.generated.yml": yaml,
+    });
+
+    const started = Date.now();
+    const extracted = await extractDbtCalls(workspace, "warehouse", path.join(workspace, "warehouse"));
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(extracted.calls.filter((call) => call.access === "read").length).toBe(20000);
+    expect(extracted.warnings.filter((item) => item.code === "dbt-skip-generated")).toHaveLength(1);
+    expect(extracted.warnings.find((item) => item.code === "dbt-skip-generated")?.file).toContain("sources.generated.yml");
+  });
+
+  it("emits one inferred edge for 300 shared resources and skips duplicate dbt projects", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "atlas-infer-"));
+    const writes = Array.from({ length: 300 }, (_, index) => `SQL_${index} = "INSERT INTO shared_${index} (id) VALUES (1)"`).join("\n");
+    const reads = Array.from({ length: 300 }, (_, index) => `SQL_${index} = "SELECT id FROM shared_${index}"`).join("\n");
+    await writeTree(workspace, {
+      "docker-compose.yml": `services:
+  writer:
+    build: ./writer
+    environment:
+      DATABASE_URL: postgres://writer:writer@postgres:5432/app
+  reader:
+    build: ./reader
+    environment:
+      DATABASE_URL: postgres://reader:reader@postgres:5432/app
+  postgres:
+    image: postgres:16
+`,
+      "writer/requirements.txt": "psycopg\n",
+      "writer/main.py": `import os\nDATABASE_URL = os.environ["DATABASE_URL"]\n${writes}\n`,
+      "reader/requirements.txt": "psycopg\n",
+      "reader/main.py": `import os\nDATABASE_URL = os.environ["DATABASE_URL"]\n${reads}\n`,
+    });
+    const graph = buildGraph(await ingestWorkspace(workspace));
+    const inferred = graph.edges.filter(
+      (edge) => edge.from === "service:writer" && edge.to === "service:reader" && edge.inferred === true,
+    );
+    expect(inferred).toHaveLength(1);
+    expect(inferred[0]?.resourceCount).toBe(300);
+    expect(inferred[0]?.id).toBe("edge:service:writer->service:reader:data-read");
+
+    const dup = await mkdtemp(path.join(os.tmpdir(), "atlas-dup-"));
+    const dbtFiles = {
+      "dbt_project.yml": "name: shared\nprofile: shared\n",
+      "profiles.yml": `shared:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+`,
+      "models/sources.yml": `sources:
+  - name: raw
+    tables:
+      - name: events
+      - name: users
+`,
+      "models/stg_events.sql": "select * from {{ source('raw', 'events') }}\n",
+    };
+    await writeTree(dup, {
+      "alpha/dbt_project.yml": dbtFiles["dbt_project.yml"],
+      "alpha/profiles.yml": dbtFiles["profiles.yml"],
+      "alpha/models/sources.yml": dbtFiles["models/sources.yml"],
+      "alpha/models/stg_events.sql": dbtFiles["models/stg_events.sql"],
+      "beta/dbt_project.yml": dbtFiles["dbt_project.yml"],
+      "beta/profiles.yml": dbtFiles["profiles.yml"],
+      "beta/models/sources.yml": dbtFiles["models/sources.yml"],
+      "beta/models/stg_events.sql": dbtFiles["models/stg_events.sql"],
+    });
+    const dupGraph = buildGraph(await ingestWorkspace(dup));
+    expect(dupGraph.warnings.some((item) => item.code === "duplicate-dbt-project")).toBe(true);
+    expect(
+      dupGraph.edges.some(
+        (edge) =>
+          edge.inferred === true &&
+          ((edge.from === "service:alpha" && edge.to === "service:beta") ||
+            (edge.from === "service:beta" && edge.to === "service:alpha")),
+      ),
+    ).toBe(false);
+  });
+
+  it("attaches dbt reads and writes to the BigQuery adapter instead of Postgres", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "atlas-dbt-bq-"));
+    await writeTree(workspace, {
+      "docker-compose.yml": `services:
+  postgres:
+    image: postgres:16
+`,
+      "warehouse/dbt_project.yml": "name: warehouse\nprofile: opentrace\n",
+      "warehouse/profiles.yml": `opentrace:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      project: demo
+`,
+      "warehouse/models/sources.yml": `sources:
+  - name: raw
+    tables:
+      - name: events
+`,
+      "warehouse/models/stg_events.sql": "select * from {{ source('raw', 'events') }}\n",
+    });
+    const graph = buildGraph(await ingestWorkspace(workspace));
+    expect(graph.datastores.some((node) => node.datastoreKind === "bigquery")).toBe(true);
+    expect(
+      graph.edges.some(
+        (edge) =>
+          edge.from === "service:warehouse" &&
+          edge.to === "datastore:bigquery" &&
+          (edge.kind === "data-read" || edge.kind === "data-write"),
+      ),
+    ).toBe(true);
+    expect(
+      graph.edges.some(
+        (edge) => edge.from === "service:warehouse" && edge.to === "datastore:postgres" && edge.kind.startsWith("data-"),
+      ),
+    ).toBe(false);
+  });
+
+  it("names a Terraform datastore this from dataset_id and never emits -this", () => {
+    const parsed = parseTerraformText(
+      `resource "google_bigquery_dataset" "this" {\n  dataset_id = "pipeline"\n}\n`,
+      "modules/warehouse/main.tf",
+      undefined,
+      [],
+    );
+    expect(parsed.hints.some((hint) => hint.name === "pipeline")).toBe(true);
+    expect(parsed.hints.every((hint) => !hint.name.includes("-this") && hint.name !== "this")).toBe(true);
+  });
+
+  it("merges colliding generic datastore edges and keeps evidence from both", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "atlas-merge-"));
+    await writeTree(workspace, {
+      "docker-compose.yml": `services:
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgres://api:api@postgres:5432/app
+  postgres:
+    image: postgres:16
+`,
+      "api/requirements.txt": "psycopg\nprisma\n",
+      "api/main.py": `import os
+DATABASE_URL = os.environ["DATABASE_URL"]
+SQL = "SELECT id FROM orders"
+`,
+      "api/db.py": `from prisma import Prisma
+SQL = "SELECT id FROM payments"
+`,
+    });
+    const graph = buildGraph(await ingestWorkspace(workspace));
+    const reads = graph.edges.filter(
+      (edge) => edge.from === "service:api" && edge.to === "datastore:postgres" && edge.kind === "data-read",
+    );
+    expect(reads).toHaveLength(1);
+    const files = new Set((reads[0]?.evidence ?? []).map((item) => item.file));
+    expect([...files].some((file) => file.includes("main.py"))).toBe(true);
+    expect([...files].some((file) => file.includes("db.py"))).toBe(true);
+  });
+
+  it("keeps identical ingest graphs stable across two runs", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "atlas-stable-"));
+    await writeTree(workspace, {
+      "warehouse/dbt_project.yml": "name: warehouse\nprofile: opentrace\n",
+      "warehouse/profiles.yml": `opentrace:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+`,
+      "warehouse/models/sources.yml": `sources:
+  - name: raw
+    tables:
+      - name: zeta
+      - name: alpha
+`,
+    });
+    const first = buildGraph(await ingestWorkspace(workspace));
+    const second = buildGraph(await ingestWorkspace(workspace));
+    const strip = (graph: typeof first) =>
+      JSON.stringify({
+        ...graph,
+        generatedAt: "stable",
+      });
+    expect(strip(first)).toBe(strip(second));
   });
 });
 

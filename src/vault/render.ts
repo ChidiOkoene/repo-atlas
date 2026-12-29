@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { AtlasGraph, BlastRadiusReport, DriftReport, Endpoint, ServiceNode } from "../domain/types.js";
+import type { AtlasGraph, BlastRadiusReport, DriftReport, Edge, Endpoint, ServiceNode } from "../domain/types.js";
 import { safeFolderName } from "../domain/ids.js";
 import { warning } from "../domain/warnings.js";
 import { baselineDriftReport, diffGraphs } from "../drift/diff.js";
@@ -294,8 +294,9 @@ function renderContractMatrixTable(graph: AtlasGraph): string {
     )
     .map((edge) => {
       const evidence = edge.evidence[0];
-      const evidenceText = evidence ? `${evidence.file}:${evidence.line}` : "—";
-      return `| ${escapeMarkdownCell(nodeName(graph, edge.from))} | ${escapeMarkdownCell(nodeName(graph, edge.to))} | ${edge.kind} | ${escapeMarkdownCell(edge.contract ?? "—")} | ${escapeMarkdownCell(evidenceText)} |`;
+      const evidenceText = formatEdgeEvidence(edge, evidence ? `${evidence.file}:${evidence.line}` : "—");
+      const contractText = edge.contract ?? formatEdgeResources(edge) ?? "—";
+      return `| ${escapeMarkdownCell(nodeName(graph, edge.from))} | ${escapeMarkdownCell(nodeName(graph, edge.to))} | ${edge.kind} | ${escapeMarkdownCell(contractText)} | ${escapeMarkdownCell(evidenceText)} |`;
     });
   return `| From | To | Kind | Contract | Evidence |
 | --- | --- | --- | --- | --- |
@@ -346,7 +347,9 @@ function renderServiceDependencies(graph: AtlasGraph, service: ServiceNode, blas
         .slice(0, 3)
         .map((item) => `${item.file}:${item.line}`)
         .join(", ");
-      return `- ${nodeName(graph, edge.from)} → ${nodeName(graph, edge.to)} (${edge.kind}${edge.contract ? `, ${edge.contract}` : ""}) — ${evidence}`;
+      const resources = formatEdgeResources(edge);
+      const evidenceText = formatEdgeEvidence(edge, evidence);
+      return `- ${nodeName(graph, edge.from)} → ${nodeName(graph, edge.to)} (${edge.kind}${edge.contract ? `, ${edge.contract}` : ""}${resources ? `, ${resources}` : ""}) — ${evidenceText}`;
     })
     .join("\n");
 
@@ -547,6 +550,27 @@ export function formatEndpointLabel(endpoint: Endpoint): string {
 
 function renderNodeList(items: string[]): string {
   return items.length > 0 ? items.map((item) => `- ${item}`).join("\n") : "- None extracted";
+}
+
+function formatEdgeResources(edge: Edge): string | undefined {
+  const count = edge.resourceCount ?? edge.resources?.length ?? (edge.resource ? 1 : 0);
+  if (!count) {
+    return undefined;
+  }
+  const shown = edge.resources?.length ?? (edge.resource ? 1 : 0);
+  const verb = edge.kind === "data-write" ? "writes" : "reads";
+  if (count > shown && shown > 0) {
+    return `${verb} ${count.toLocaleString("en-US")} tables, showing ${shown}`;
+  }
+  return `${verb} ${count.toLocaleString("en-US")} ${count === 1 ? "table" : "tables"}`;
+}
+
+function formatEdgeEvidence(edge: Edge, fallback: string): string {
+  const count = edge.evidenceCount ?? edge.evidence.length;
+  if (count > edge.evidence.length) {
+    return `${fallback} (${count.toLocaleString("en-US")} evidence items, showing ${edge.evidence.length})`;
+  }
+  return fallback;
 }
 
 function renderMermaidBlock(diagram: MermaidDiagram, detailsPath: string, graphPath = "atlas-graph.json"): string {

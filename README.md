@@ -181,7 +181,7 @@ Point `ingest` at a directory whose children are service repositories, with shar
 
 ```text
 my-firm/
-  atlas.config.json         # optional: { "firm": "My Firm" }
+  atlas.config.json         # optional: { "firm": "My Firm", "dbt": { "includeGenerated": false } }
   docker-compose.yml
   k8s/*.yaml
   gateway/
@@ -195,6 +195,10 @@ Each child directory with a recognized manifest (`package.json`, `pyproject.toml
 Datastore kinds come from an open detector registry. Built-in detectors currently cover Postgres, MySQL, MongoDB, Redis, SQLite, DynamoDB, MSSQL, Qdrant, BigQuery, GCS, S3, and a shared object-store kind for `RAW_STORE_BACKEND`, `RAW_STORE_ROOT`, and `MANIFEST_ROOT`. Third parties can register more detectors in process with `registerDatastoreDetector()`.
 
 When a service writes a named resource that another service reads, RepoAtlas infers a data-flow edge and records confidence, a reason, and file/line evidence. The same inference applies when two services write and read the same GCS/S3 bucket or prefix, or share raw-store config names. Graphs render top to bottom: ingestion, processing (including ML and RAG services), storage, then serving.
+
+`data-read`, `data-write`, and `db-access` edges are aggregated per `(from, to, kind)`. Each aggregated edge may include `resources` (sorted, unique, capped at 50), `resourceCount` (true unique count), and `evidenceCount` (true evidence count). The legacy `resource` field stays populated only when `resourceCount === 1`. Evidence is capped at 10 first-seen items.
+
+dbt extraction skips generated catalogs by default: `catalog/*.generated.yml`, `target/`, `dbt_packages/`, `logs/`, and YAML files larger than 5 MB. Set `atlas.config.json` `"dbt": { "includeGenerated": true }` to opt back in. The warehouse comes from in-repo `dbt_project.yml` `profile` plus `profiles.yml`; RepoAtlas does not read `~/.dbt` or env files.
 
 Manual overrides live in workspace `repo-atlas.yaml`. See [docs/OVERRIDES.md](docs/OVERRIDES.md).
 
@@ -219,6 +223,8 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - Inferred service-to-service data edges require the same resolved resource name on both the write and the read
 - Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
 - dbt extraction covers `sources`, `ref()`, and model files. Macros, snapshots, seeds, and incremental predicates are not fully modeled
+- Generated dbt catalogs are skipped unless `dbt.includeGenerated` is true. Unresolved dbt adapters stay on a `dbt` datastore and are not silently linked to Postgres
+- Aggregated data edges list at most 50 resources and 10 evidence items; `resourceCount` and `evidenceCount` keep the true totals
 - Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden
 - Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, and most SaaS warehouses are not first-class unless added as detectors
 - Object-store detection covers GCS and S3 clients, `gs://` / `s3://` URIs, bucket/prefix env vars, and shared `RAW_STORE_*` / `MANIFEST_ROOT` config names. It does not list bucket contents, resolve IAM, or follow signed URLs. Prefix matching uses the literal bucket and prefix strings found in source

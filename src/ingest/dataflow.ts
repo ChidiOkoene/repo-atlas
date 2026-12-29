@@ -1,8 +1,12 @@
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
-import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
+import { LineIndex, isInside, readText, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
 import { asRecord, asString, tryParseYamlDocument } from "./yaml.js";
+
+const DBT_YAML_MAX_BYTES = 5 * 1024 * 1024;
+const GENERATED_CATALOG = /(?:^|\/)catalog\/[^/]+\.generated\.ya?ml$/i;
 
 const WRITE_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
   { regex: /\bINSERT\s+INTO\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
@@ -60,10 +64,15 @@ export function tagDatastoreAccess(
   return tagged;
 }
 
+export interface DbtExtractOptions {
+  includeGenerated?: boolean;
+}
+
 export async function extractDbtCalls(
   workspace: string,
   serviceId: string,
   repoAbsPath: string,
+  options: DbtExtractOptions = {},
 ): Promise<DataflowExtractResult> {
   const files = await walkFiles(repoAbsPath);
   const calls: RawCall[] = [];
@@ -76,22 +85,35 @@ export async function extractDbtCalls(
     }
   }
 
+  const includeGenerated = options.includeGenerated === true;
+  const targetHint = await resolveDbtTargetHint(workspace, repoAbsPath, files, warnings);
+
   for (const file of files) {
     const rel = relativePosix(workspace, file);
+    const repoRel = relativePosix(repoAbsPath, file);
     const base = path.basename(file).toLowerCase();
     try {
       if (base.endsWith(".yml") || base.endsWith(".yaml")) {
+        const skipped = await maybeSkipGeneratedDbtYaml(file, rel, repoRel, includeGenerated, warnings);
+        if (skipped) {
+          continue;
+        }
         const text = await readTextIfSource(file);
         if (text === undefined) {
           continue;
         }
-        calls.push(...extractDbtYaml(serviceId, rel, text));
+        calls.push(...extractDbtYaml(serviceId, rel, text, targetHint));
       } else if (base.endsWith(".sql")) {
+        if (!includeGenerated && isGeneratedDbtPath(repoRel)) {
+          const size = (await stat(file)).size;
+          warnings.push(warning("dbt-skip-generated", `Skipped generated dbt file ${rel} (${size} bytes)`, rel));
+          continue;
+        }
         const text = await readTextIfSource(file);
         if (text === undefined) {
           continue;
         }
-        calls.push(...extractDbtSql(serviceId, rel, text, file));
+        calls.push(...extractDbtSql(serviceId, rel, text, file, targetHint));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -185,11 +207,15 @@ function firstResourceHint(text: string): string | undefined {
   return undefined;
 }
 
-function extractDbtYaml(serviceId: string, file: string, text: string): RawCall[] {
+function extractDbtYaml(serviceId: string, file: string, text: string, targetHint: string): RawCall[] {
+  const lineMap = indexDbtTableLines(text);
+  if (text.length > 512_000) {
+    return extractDbtYamlFromLines(serviceId, file, text, targetHint, lineMap);
+  }
   const parsed = tryParseYamlDocument(text);
   const rec = asRecord(parsed.value);
   if (!rec) {
-    return [];
+    return extractDbtYamlFromLines(serviceId, file, text, targetHint, lineMap);
   }
   const lines = new LineIndex(text);
   const calls: RawCall[] = [];
@@ -205,25 +231,78 @@ function extractDbtYaml(serviceId: string, file: string, text: string): RawCall[
         continue;
       }
       const resource = sourceName ? `${sourceName}.${tableName}` : tableName;
-      const line = findLine(text, tableName);
-      calls.push(dbtCall(serviceId, file, lines, line, "read", resource, "dbt-source"));
+      const line = lineMap.get(tableName) ?? lineMap.get(resource) ?? 1;
+      calls.push(dbtCall(serviceId, file, lines, line, "read", resource, "dbt-source", targetHint));
     }
   }
   return calls;
 }
 
-function extractDbtSql(serviceId: string, file: string, text: string, absPath: string): RawCall[] {
+function extractDbtYamlFromLines(
+  serviceId: string,
+  file: string,
+  text: string,
+  targetHint: string,
+  lineMap: Map<string, number>,
+): RawCall[] {
+  const lines = new LineIndex(text);
+  const calls: RawCall[] = [];
+  let sourceName: string | undefined;
+  let inSources = false;
+  const rawLines = text.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i] ?? "";
+    if (/^sources:\s*$/.test(line)) {
+      inSources = true;
+      continue;
+    }
+    if (inSources && /^[A-Za-z0-9_]/.test(line) && !line.startsWith(" ")) {
+      inSources = false;
+    }
+    if (!inSources) {
+      continue;
+    }
+    const sourceMatch = line.match(/^\s{2}-\s+name:\s*["']?([A-Za-z0-9_]+)["']?\s*$/);
+    if (sourceMatch?.[1]) {
+      sourceName = sourceMatch[1];
+      continue;
+    }
+    const tableMatch = line.match(/^\s{4,}-\s+name:\s*["']?([A-Za-z0-9_]+)["']?\s*$/);
+    const tableName = tableMatch?.[1];
+    if (!tableName) {
+      continue;
+    }
+    const resource = sourceName ? `${sourceName}.${tableName}` : tableName;
+    calls.push(dbtCall(serviceId, file, lines, lineMap.get(tableName) ?? i + 1, "read", resource, "dbt-source", targetHint));
+  }
+  return calls;
+}
+
+function indexDbtTableLines(text: string): Map<string, number> {
+  const map = new Map<string, number>();
+  const rawLines = text.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const match = (rawLines[i] ?? "").match(/^\s*-\s+name:\s*["']?([A-Za-z0-9_.-]+)["']?\s*$/);
+    const name = match?.[1];
+    if (name && !map.has(name)) {
+      map.set(name, i + 1);
+    }
+  }
+  return map;
+}
+
+function extractDbtSql(serviceId: string, file: string, text: string, absPath: string, targetHint: string): RawCall[] {
   const lines = new LineIndex(text);
   const calls: RawCall[] = [];
   const modelName = path.basename(absPath, path.extname(absPath));
   const writeLine = 1;
-  calls.push(dbtCall(serviceId, file, lines, writeLine, "write", modelName, "dbt-model"));
+  calls.push(dbtCall(serviceId, file, lines, writeLine, "write", modelName, "dbt-model", targetHint));
 
   const sourceRef = /\{\{\s*source\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)\s*\}\}/g;
   let match: RegExpExecArray | null;
   while ((match = sourceRef.exec(text)) !== null) {
     const resource = `${match[1]}.${match[2]}`;
-    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-source"));
+    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-source", targetHint));
   }
   const refCall = /\{\{\s*ref\s*\(\s*["']([^"']+)["']\s*\)\s*\}\}/g;
   while ((match = refCall.exec(text)) !== null) {
@@ -231,7 +310,7 @@ function extractDbtSql(serviceId: string, file: string, text: string, absPath: s
     if (!resource) {
       continue;
     }
-    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-ref"));
+    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-ref", targetHint));
   }
   return calls;
 }
@@ -244,11 +323,12 @@ function dbtCall(
   access: "read" | "write",
   resource: string,
   extractor: string,
+  targetHint: string,
 ): RawCall {
   return {
     fromServiceId: serviceId,
     protocol: "db",
-    targetHint: "dbt",
+    targetHint,
     access,
     resource,
     confidence: 0.95,
@@ -260,6 +340,132 @@ function dbtCall(
       extractor,
     },
   };
+}
+
+async function maybeSkipGeneratedDbtYaml(
+  file: string,
+  rel: string,
+  repoRel: string,
+  includeGenerated: boolean,
+  warnings: IngestWarning[],
+): Promise<boolean> {
+  const size = (await stat(file)).size;
+  const generated = isGeneratedDbtPath(repoRel) || size > DBT_YAML_MAX_BYTES;
+  if (!generated || includeGenerated) {
+    return false;
+  }
+  warnings.push(warning("dbt-skip-generated", `Skipped generated dbt file ${rel} (${size} bytes)`, rel));
+  return true;
+}
+
+function isGeneratedDbtPath(repoRel: string): boolean {
+  const posix = repoRel.split(path.sep).join("/");
+  return (
+    GENERATED_CATALOG.test(posix) ||
+    posix === "target" ||
+    posix.startsWith("target/") ||
+    posix.includes("/target/") ||
+    posix === "dbt_packages" ||
+    posix.startsWith("dbt_packages/") ||
+    posix.includes("/dbt_packages/") ||
+    posix === "logs" ||
+    posix.startsWith("logs/") ||
+    posix.includes("/logs/")
+  );
+}
+
+async function resolveDbtTargetHint(
+  workspace: string,
+  repoAbsPath: string,
+  files: string[],
+  warnings: IngestWarning[],
+): Promise<string> {
+  const projectFile = files.find((file) => {
+    const base = path.basename(file);
+    return base === "dbt_project.yml" || base === "dbt_project.yaml";
+  });
+  if (!projectFile || !isInside(workspace, projectFile) || !isInside(repoAbsPath, projectFile)) {
+    warnings.push(warning("dbt-target-unresolved", "dbt project profile could not be resolved", relativePosix(workspace, repoAbsPath)));
+    return "dbt";
+  }
+  const projectText = await readText(projectFile);
+  const project = asRecord(tryParseYamlDocument(projectText).value);
+  const profileName = project ? asString(project.profile) : undefined;
+  if (!profileName) {
+    warnings.push(
+      warning("dbt-target-unresolved", "dbt_project.yml does not declare a profile", relativePosix(workspace, projectFile)),
+    );
+    return "dbt";
+  }
+
+  const profileFiles = files
+    .filter((file) => {
+      const base = path.basename(file).toLowerCase();
+      return base === "profiles.yml" || base === "profiles.yaml";
+    })
+    .filter((file) => isInside(workspace, file) && isInside(repoAbsPath, file))
+    .sort((a, b) => a.localeCompare(b));
+  if (profileFiles.length === 0) {
+    warnings.push(
+      warning("dbt-target-unresolved", `No in-repo profiles.yml found for dbt profile ${profileName}`, relativePosix(workspace, projectFile)),
+    );
+    return "dbt";
+  }
+
+  for (const profileFile of profileFiles) {
+    const parsed = asRecord(tryParseYamlDocument(await readText(profileFile)).value);
+    const profile = parsed ? asRecord(parsed[profileName]) : undefined;
+    if (!profile) {
+      continue;
+    }
+    const targetName = asString(profile.target) ?? "dev";
+    const outputs = asRecord(profile.outputs);
+    const output = (outputs ? asRecord(outputs[targetName]) : undefined) ?? firstOutput(outputs);
+    const adapter = output ? asString(output.type) : undefined;
+    if (!adapter || adapter.includes("{{")) {
+      continue;
+    }
+    return mapDbtAdapter(adapter);
+  }
+
+  warnings.push(
+    warning(
+      "dbt-target-unresolved",
+      `Could not resolve adapter type for dbt profile ${profileName}`,
+      relativePosix(workspace, profileFiles[0] ?? projectFile),
+    ),
+  );
+  return "dbt";
+}
+
+function firstOutput(outputs: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!outputs) {
+    return undefined;
+  }
+  const key = Object.keys(outputs).sort((a, b) => a.localeCompare(b))[0];
+  return key ? asRecord(outputs[key]) : undefined;
+}
+
+function mapDbtAdapter(type: string): string {
+  const adapter = type.trim().toLowerCase();
+  switch (adapter) {
+    case "bigquery":
+      return "bigquery";
+    case "postgres":
+    case "postgresql":
+      return "postgres";
+    case "snowflake":
+      return "snowflake";
+    case "duckdb":
+      return "duckdb";
+    case "redshift":
+      return "redshift";
+    case "spark":
+    case "databricks":
+      return adapter;
+    default:
+      return adapter || "dbt";
+  }
 }
 
 function looksLikeWorkflow(text: string, base: string): boolean {

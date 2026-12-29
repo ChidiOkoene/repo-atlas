@@ -125,6 +125,15 @@ Edge kinds live in an open registry (`registerEdgeType()`). Built-in kinds:
 | `db-access` | Service reads or writes a datastore |
 | `data-read` | Service reads a named datastore resource |
 | `data-write` | Service writes a named datastore resource |
+
+`data-read`, `data-write`, and `db-access` edge ids are `edge:${from}->${to}:${kind}` with no resource suffix. Aggregated edges may carry:
+
+- `resources`: sorted unique resource names, capped at 50
+- `resourceCount`: true unique resource count
+- `evidenceCount`: true evidence count
+- `resource`: kept only when `resourceCount === 1`
+
+Evidence on those edges is capped at 10 first-seen items. Other edge kinds keep the previous id and evidence behaviour.
 | `depends-on` | Coarser Compose/Kubernetes/env dependency |
 | `workflow-trigger` | Workflow or job step triggers another service or job |
 | `manual-override` | Edge added or relabeled from workspace configuration |
@@ -151,14 +160,14 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 
 `ingestWorkspace()` in `src/ingest/pipeline.ts`:
 
-1. **Resolve workspace** and optional `atlas.config.json` (`firm` name).
+1. **Resolve workspace** and optional `atlas.config.json` (`firm` name, optional `dbt.includeGenerated`).
 2. **Discover repositories.** Immediate child directories with a known manifest become services. Directory name is the service identity; package name is an alias.
 3. **Parse Compose** at the workspace root (`docker-compose.yml`, `compose.yaml`, …). Classify image-only services as datastores or queues. Record env, ports, and `depends_on`.
 4. **Parse Kubernetes YAML** under `k8s/`, `kubernetes/`, `manifests/`, or `deploy/`. Deployments contribute env and ports; Services contribute ports.
 5. **Parse Terraform** (`.tf`) across the workspace with a linear brace scanner. Datastore, queue/topic, and matched service resources become infra hints with `file:line` evidence.
 6. **Parse OpenAPI** (`openapi.yaml` / `swagger.json`, …) inside each repo into endpoints.
 7. **Parse Protobuf** (`.proto`) into gRPC endpoints (`Service/Method`) and **GraphQL** (`.graphql`, `.gql`) into Query/Mutation/Subscription fields, including `extend type` roots.
-8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges. Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
+8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges. Generated catalogs (`catalog/*.generated.yml`, `target/`, `dbt_packages/`, `logs/`, YAML > 5 MB) are skipped unless `dbt.includeGenerated` is true. The warehouse adapter is resolved from in-repo `dbt_project.yml` and `profiles.yml`. Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
 9. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
    - HTTP clients (`fetch`, `axios`, `httpx`, `requests`)
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
@@ -182,8 +191,8 @@ Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.
 3. Register hostname aliases (`orders`, `orders.default.svc`, package names).
 4. Convert `depends_on` and env host references into edges.
 5. Convert source calls into typed edges, creating topic or external nodes when needed.
-6. Infer service-to-service data edges when one service writes a resource another service reads, including shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, and combined evidence.
-7. Deduplicate edges by `(from, to, kind, contract)` and accumulate evidence.
+6. Infer at most one service-to-service data edge per writer/reader pair when they share resources, including shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, `resources`, and combined evidence. Identical dbt projects produce a `duplicate-dbt-project` warning and skip reciprocal inferred edges.
+7. Deduplicate `data-read` / `data-write` / `db-access` edges by `(from, to, kind)` and other kinds by `(from, to, kind, contract)`, accumulating evidence and resources. Re-pointed generic datastore edges merge on id collision. Graphs with more than 2,000 edges emit `graph-too-large`.
 8. Apply workspace `repo-atlas.yaml` overrides that add, remove, or relabel edges and layers.
 9. Assign layers: ingestion, processing, storage, serving.
 
@@ -308,6 +317,7 @@ Until those are decided, the graph schema stays small, the CLI stays local, and 
 - Runtime traces, sampled queries, and warehouse audit logs
 - Resource names assembled dynamically or hidden behind custom repository wrappers
 - Full dbt macro expansion, snapshots, and seed loads
+- dbt profiles outside the workspace (`~/.dbt`) and generated catalogs unless `dbt.includeGenerated` is true
 - Workflow connectors that do not expose a URL or job name in YAML
 - Object-store layouts, Elasticsearch, and other engines until a detector is registered
 - Perfect layer labels for services whose names do not match the ingestion/processing/serving heuristics

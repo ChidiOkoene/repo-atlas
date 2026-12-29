@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { edgeId } from "../src/domain/ids.js";
 import { classifyImage } from "../src/util/classify.js";
 import {
   getDatastoreDetector,
@@ -118,6 +119,13 @@ describe("open edge type registry", () => {
     );
     expect(getEdgeType("data-read")?.protocol).toBe("db");
     expect(getEdgeType("workflow-trigger")?.protocol).toBe("infra");
+  });
+
+  it("keeps aggregated data-read ids independent of resource names", () => {
+    expect(edgeId("service:a", "datastore:postgres", "data-read", "events")).toBe(
+      "edge:service:a->datastore:postgres:data-read",
+    );
+    expect(edgeId("service:a", "service:b", "http", "GET /orders")).toBe("edge:service:a->service:b:http:GET /orders");
   });
 
   it("lets third parties register an edge type", () => {
