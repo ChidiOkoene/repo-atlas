@@ -3,6 +3,7 @@ import type { Evidence, RawCall, TestEvidenceMode } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { detectorForEnvName, envNameLooksLikeDatastore, matchDatastoreDetectors } from "../registry/datastores.js";
 import { tagDatastoreAccess } from "./dataflow.js";
+import { extractObjectStoreCalls } from "./objectstore.js";
 import { appendAll } from "../util/append.js";
 import { hostFromUrl } from "../util/classify.js";
 import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
@@ -88,6 +89,7 @@ export async function extractSourceCalls(
         const dbCalls = extractDbCalls(serviceId, rel, unit.text, env, lines);
         appendAll(fileCalls, dbCalls);
         appendAll(fileCalls, tagDatastoreAccess(serviceId, rel, unit.text, lines, dbCalls));
+        appendAll(fileCalls, extractObjectStoreCalls(serviceId, rel, unit.text, lines));
         appendAll(fileCalls, extractEnvUrlCalls(serviceId, rel, unit.text, env, lines));
         appendAll(calls, applyTestEvidence(fileCalls, rel, testEvidence, unit.lineOffset));
       }
