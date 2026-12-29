@@ -448,6 +448,8 @@ function localSetup(service: ServiceNode): string {
       return "```bash\ncd " + cwd + "\n./mvnw test || mvn test\n```";
     case "rust":
       return "```bash\ncd " + cwd + "\ncargo test\ncargo run\n```";
+    case "dart":
+      return "```bash\ncd " + cwd + "\nflutter test\nflutter run\n```";
     case "unknown":
       return "Inspect the repository README and Compose service definition for start commands.";
     default: {

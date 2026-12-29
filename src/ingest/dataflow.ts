@@ -6,7 +6,7 @@ import { asRecord, asString, tryParseYamlDocument } from "./yaml.js";
 
 const WRITE_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
   { regex: /\bINSERT\s+INTO\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
-  { regex: /\bUPDATE\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
+  { regex: /\bUPDATE\s+([A-Za-z0-9_."`]+)\s+SET\b/gi, resourceGroup: 1 },
   { regex: /\bDELETE\s+FROM\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
   { regex: /\bMERGE\s+INTO\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
   { regex: /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
@@ -21,9 +21,13 @@ const READ_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
   { regex: /\bSELECT\b[\s\S]{0,200}?\bFROM\s+([A-Za-z0-9_."`]+)/gi, resourceGroup: 1 },
   { regex: /\.(?:find(?:One|Many)?|find_one|aggregate|hget|smembers|lrange)\s*\(/g },
   { regex: /\b(?:redis|cache)\.get\s*\(/g },
-  { regex: /\.(?:search|retrieve|scroll|query_points|recommend)\s*\(/g },
+  { regex: /\.(?:scroll|query_points|recommend)\s*\(/g },
+  { regex: /\.(?:search|retrieve)\s*\(/g },
   { regex: /\.(?:list_rows|get_table)\s*\(/g },
 ];
+
+const DATASTORE_CONTEXT =
+  /\b(?:qdrant|pinecone|weaviate|chroma|milvus|opensearch|elasticsearch|collection|vector|points|QdrantClient|Pinecone)\b/i;
 
 const RESOURCE_HINTS: RegExp[] = [
   /\bcollection(?:_name)?\s*[:=]\s*["']([^"']+)["']/gi,
@@ -147,6 +151,9 @@ function collectAccess(
   pattern.regex.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.regex.exec(text)) !== null) {
+    if (/\.(?:search|retrieve)\s*\(/.test(match[0]) && !hasDatastoreContext(text, match.index)) {
+      continue;
+    }
     const resource = cleanResource(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined) ?? fallbackResource;
     const line = lines.lineAt(match.index);
     const call: RawCall = {
@@ -171,6 +178,12 @@ function collectAccess(
       pattern.regex.lastIndex += 1;
     }
   }
+}
+
+function hasDatastoreContext(text: string, index: number): boolean {
+  const start = Math.max(0, index - 160);
+  const end = Math.min(text.length, index + 160);
+  return DATASTORE_CONTEXT.test(text.slice(start, end));
 }
 
 function firstResourceHint(text: string): string | undefined {

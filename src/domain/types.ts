@@ -29,7 +29,9 @@ export type BuiltinEdgeKind =
 /** Open edge kind. Built-in kinds stay stable; third parties may register more. */
 export type EdgeKind = BuiltinEdgeKind | (string & {});
 
-export type Language = "typescript" | "javascript" | "python" | "go" | "java" | "rust" | "unknown";
+export type Language = "typescript" | "javascript" | "python" | "go" | "java" | "rust" | "dart" | "unknown";
+
+export type TestEvidenceMode = "exclude" | "downweight" | "include";
 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
@@ -250,6 +252,7 @@ export interface WorkspaceOverrides {
 export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
+  testEvidence?: TestEvidenceMode;
 }
 
 export interface DiscoveredRepo {
@@ -261,6 +264,7 @@ export interface DiscoveredRepo {
   packageManager?: PackageManager;
   scripts?: Record<string, string>;
   pythonInstall?: PythonInstall;
+  mobile?: boolean;
 }
 
 export interface InfraNodeHint {

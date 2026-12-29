@@ -94,7 +94,7 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
       appendAll(endpoints, graphql.endpoints);
       appendAll(warnings, graphql.warnings);
       const env = envByService[repo.id] ?? envByService[path.basename(repo.relPath)] ?? envByService[repo.name] ?? {};
-      const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env);
+      const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env, config.testEvidence ?? "downweight");
       appendAll(calls, extracted.calls);
       appendAll(warnings, extracted.warnings);
       const dbt = await extractDbtCalls(workspace, repo.id, repo.absPath);

@@ -215,11 +215,11 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - There is no hosted web UI, auth, or multi-tenant service
 - `sync` clones git remotes listed in `repo-atlas.yaml`; it does not call GitHub or GitLab hosting APIs
 - Extraction is static and heuristic. Dynamic SQL, ORM wrappers, generated clients, and resource names built at runtime are often missed
-- Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. It does not parse a full language AST
+- Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. Bare `UPDATE` without `SET`, and `.search()` / `.retrieve()` without a nearby datastore client, are ignored. Test files are down-weighted by default and can be excluded with `atlas.config.json` `testEvidence`. Notebooks contribute code cells only. Tagging does not parse a full language AST
 - Inferred service-to-service data edges require the same resolved resource name on both the write and the read
 - Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
 - dbt extraction covers `sources`, `ref()`, and model files. Macros, snapshots, seeds, and incremental predicates are not fully modeled
-- Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden
+- Layer assignment uses detector tags, name heuristics, mobile manifests (Expo, React Native, Flutter, Android, iOS), and optional overrides. A service with an unusual name can land in the wrong band until overridden
 - Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, GCS/S3 object layouts, and most SaaS warehouses are not first-class unless added as detectors
 
 ## Development

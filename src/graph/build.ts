@@ -259,6 +259,9 @@ function serviceFromRepo(
   if (repo.pythonInstall) {
     node.pythonInstall = repo.pythonInstall;
   }
+  if (repo.mobile) {
+    node.layer = "serving";
+  }
   return node;
 }
 
