@@ -64,6 +64,7 @@ export async function extractSourceCalls(
   const files = await walkFiles(repoAbsPath);
   const calls: RawCall[] = [];
   const warnings: IngestWarning[] = [];
+  const sourceFiles: Array<{ rel: string; text: string }> = [];
 
   for (const file of files) {
     const ext = path.extname(file).toLowerCase();
@@ -77,13 +78,24 @@ export async function extractSourceCalls(
         warnings.push(warning("binary-skip", "Skipped binary source file", rel));
         continue;
       }
+      sourceFiles.push({ rel, text });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("source-read", `Could not read source file: ${message}`, rel));
+    }
+  }
+
+  const resolvedEnv = { ...collectEnvDefaults(sourceFiles.map((item) => item.text).join("\n")), ...env };
+
+  for (const { rel, text } of sourceFiles) {
+    try {
       const lines = new LineIndex(text);
-      appendAll(calls, extractHttpCalls(serviceId, rel, text, env, lines));
+      appendAll(calls, extractHttpCalls(serviceId, rel, text, resolvedEnv, lines));
       appendAll(calls, extractQueueCalls(serviceId, rel, text, lines));
-      const dbCalls = extractDbCalls(serviceId, rel, text, env, lines);
+      const dbCalls = extractDbCalls(serviceId, rel, text, resolvedEnv, lines);
       appendAll(calls, dbCalls);
       appendAll(calls, tagDatastoreAccess(serviceId, rel, text, lines, dbCalls));
-      appendAll(calls, extractEnvUrlCalls(serviceId, rel, text, env, lines));
+      appendAll(calls, extractEnvUrlCalls(serviceId, rel, text, resolvedEnv, lines));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("source-read", `Could not read source file: ${message}`, rel));
@@ -91,6 +103,29 @@ export async function extractSourceCalls(
   }
 
   return { calls: dedupeCalls(calls), warnings };
+}
+
+function collectEnvDefaults(text: string): Record<string, string> {
+  const defaults: Record<string, string> = {};
+  const patterns = [
+    /os\.getenv\(\s*["']([A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']/g,
+    /os\.environ\.get\(\s*["']([A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']/g,
+    /process\.env\.([A-Z0-9_]+)\s*(?:\?\?|\|\|)\s*["']([^"']+)["']/g,
+    /process\.env\[\s*["']([A-Z0-9_]+)["']\s*\]\s*(?:\?\?|\|\|)\s*["']([^"']+)["']/g,
+    /import\.meta\.env\.([A-Z0-9_]+)\s*(?:\?\?|\|\|)\s*["']([^"']+)["']/g,
+  ];
+  for (const pattern of patterns) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const name = match[1];
+      const value = match[2];
+      if (name && value && defaults[name] === undefined) {
+        defaults[name] = value;
+      }
+    }
+  }
+  return defaults;
 }
 
 function extractHttpCalls(
@@ -158,15 +193,18 @@ function extractEnvUrlCalls(
   const calls: RawCall[] = [];
   const patterns = [
     /process\.env\.([A-Z0-9_]+)/g,
+    /process\.env\[\s*["']([A-Z0-9_]+)["']\s*\]/g,
     /os\.environ(?:\.get)?\(\s*["']([A-Z0-9_]+)["']/g,
     /os\.environ\[\s*["']([A-Z0-9_]+)["']\s*\]/g,
+    /os\.getenv\(\s*["']([A-Z0-9_]+)["']/g,
+    /import\.meta\.env\.([A-Z0-9_]+)/g,
   ];
   for (const pattern of patterns) {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(text)) !== null) {
       const envName = match[1];
-      if (!envName || !/(URL|HOST|ENDPOINT|BASE)/.test(envName)) {
+      if (!envName || !isHttpEnvName(envName)) {
         continue;
       }
       const value = env[envName];
@@ -174,7 +212,7 @@ function extractEnvUrlCalls(
         continue;
       }
       const host = hostFromUrl(value);
-      if (!host) {
+      if (!host || !looksLikeHttpDestination(envName, value, host)) {
         continue;
       }
       const line = lines.lineAt(match.index);
@@ -307,6 +345,17 @@ function resolveTarget(
   }
 
   return pathName && pathName !== "/" ? { host, path: pathName } : { host };
+}
+
+function isHttpEnvName(envName: string): boolean {
+  return /(URL|HOST|ENDPOINT|BASE)/.test(envName) || /^(NEXT_PUBLIC_|EXPO_PUBLIC_)/.test(envName);
+}
+
+function looksLikeHttpDestination(envName: string, value: string, host: string): boolean {
+  if (/(URL|HOST|ENDPOINT|BASE)/.test(envName)) {
+    return true;
+  }
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) || host.includes(".");
 }
 
 function protocolForEnv(envName: string, value: string): RawCall["protocol"] {

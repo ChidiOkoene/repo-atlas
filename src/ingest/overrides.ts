@@ -40,6 +40,58 @@ export async function readWorkspaceOverrides(
   return undefined;
 }
 
+export async function readWorkspaceAliases(
+  workspace: string,
+  warnings: IngestWarning[],
+): Promise<Record<string, string> | undefined> {
+  for (const name of OVERRIDE_FILES) {
+    const abs = path.join(workspace, name);
+    if (!(await pathExists(abs))) {
+      continue;
+    }
+    try {
+      const raw = await readText(abs);
+      const parsed = name.endsWith(".json") ? tryParseJson(raw) : tryParseYamlDocument(raw);
+      if (parsed.error) {
+        warnings.push(warning("aliases-parse", `Could not parse ${name}: ${parsed.error}`, name));
+        return undefined;
+      }
+      return parseWorkspaceAliases(parsed.value, name, warnings);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("aliases-parse", `Could not read ${name}: ${message}`, name));
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function parseWorkspaceAliases(
+  value: unknown,
+  label: string,
+  warnings: IngestWarning[],
+): Record<string, string> | undefined {
+  const rec = asRecord(value);
+  if (!rec || rec.aliases === undefined) {
+    return undefined;
+  }
+  const aliasesRec = asRecord(rec.aliases);
+  if (!aliasesRec) {
+    warnings.push(warning("aliases-parse", `${label} aliases must be a map of hostname to service`, label));
+    return undefined;
+  }
+  const aliases: Record<string, string> = {};
+  for (const [host, service] of Object.entries(aliasesRec)) {
+    const target = asString(service);
+    if (!host.trim() || !target) {
+      warnings.push(warning("aliases-parse", `Ignoring invalid alias "${host}" in ${label}`, label));
+      continue;
+    }
+    aliases[host.trim().toLowerCase()] = target;
+  }
+  return aliases;
+}
+
 export function parseWorkspaceOverrides(
   value: unknown,
   label: string,

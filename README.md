@@ -196,7 +196,7 @@ Datastore kinds come from an open detector registry. Built-in detectors currentl
 
 When a service writes a named resource that another service reads, RepoAtlas infers a data-flow edge and records confidence plus file/line evidence. Graphs render top to bottom: ingestion, processing (including ML and RAG services), storage, then serving.
 
-Manual overrides live in workspace `repo-atlas.yaml`. See [docs/OVERRIDES.md](docs/OVERRIDES.md).
+Manual overrides and hostname aliases live in workspace `repo-atlas.yaml`. See [docs/OVERRIDES.md](docs/OVERRIDES.md).
 
 ## Examples and docs
 
@@ -217,6 +217,7 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - Extraction is static and heuristic. Dynamic SQL, ORM wrappers, generated clients, and resource names built at runtime are often missed
 - Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. It does not parse a full language AST
 - Inferred service-to-service data edges require the same resolved resource name on both the write and the read
+- HTTP destination recovery uses Compose/Kubernetes env, source defaults such as `os.getenv("X", "https://...")` and `process.env.X ?? "..."`, `NEXT_PUBLIC_*` / `EXPO_PUBLIC_*` / `import.meta.env` variables, and optional `aliases` in `repo-atlas.yaml`. It does not execute bundlers or read runtime `.env` files that are absent from the workspace
 - Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
 - dbt extraction covers `sources`, `ref()`, and model files. Macros, snapshots, seeds, and incremental predicates are not fully modeled
 - Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden

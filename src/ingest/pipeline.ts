@@ -151,6 +151,7 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
     portsByService,
     warnings,
     ...(config.overrides ? { overrides: config.overrides } : {}),
+    ...(config.aliases ? { aliases: config.aliases } : {}),
   };
 }
 

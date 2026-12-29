@@ -3,7 +3,7 @@ import type { DiscoveredRepo, Language, PackageManager, PythonInstall, Workspace
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { languageFromManifest, refineJsLanguage } from "../util/classify.js";
 import { isInside, listDirEntries, pathExists, readText } from "../util/fs.js";
-import { readWorkspaceOverrides } from "./overrides.js";
+import { readWorkspaceAliases, readWorkspaceOverrides } from "./overrides.js";
 import { asRecord, asStringArray, tryParseJson, tryParseYamlDocument } from "./yaml.js";
 
 const MANIFESTS = [
@@ -33,9 +33,13 @@ export async function readWorkspaceConfig(
   warnings: IngestWarning[],
 ): Promise<WorkspaceConfig> {
   const overrides = await readWorkspaceOverrides(workspace, warnings);
+  const aliases = await readWorkspaceAliases(workspace, warnings);
   const config: WorkspaceConfig = {};
   if (overrides) {
     config.overrides = overrides;
+  }
+  if (aliases) {
+    config.aliases = aliases;
   }
 
   const configPath = path.join(workspace, "atlas.config.json");

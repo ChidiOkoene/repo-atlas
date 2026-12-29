@@ -250,6 +250,7 @@ export interface WorkspaceOverrides {
 export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
+  aliases?: Record<string, string>;
 }
 
 export interface DiscoveredRepo {
@@ -297,5 +298,6 @@ export interface IngestInventory {
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
   overrides?: WorkspaceOverrides;
+  aliases?: Record<string, string>;
   warnings: IngestWarning[];
 }
