@@ -138,13 +138,7 @@ export async function listDirEntries(dir: string): Promise<Array<{ name: string;
 export async function walkFiles(root: string, options: WalkOptions = {}): Promise<string[]> {
   const resolved = path.resolve(root);
   const maxFileBytes = options.maxFileBytes ?? getMaxExtractBytes();
-  let mtime = 0;
-  try {
-    mtime = (await stat(resolved)).mtimeMs;
-  } catch {
-    mtime = 0;
-  }
-  const cacheKey = `${resolved}|${maxFileBytes}|${mtime}`;
+  const cacheKey = `${resolved}|${maxFileBytes}`;
   const cached = walkCache.get(cacheKey);
   if (cached) {
     return [...cached];

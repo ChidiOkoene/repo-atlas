@@ -49,12 +49,14 @@ describe("scan scale and discovery", () => {
     });
     clearWalkCache();
     const first = await walkFiles(path.join(workspace, "svc"));
+    const cached = await walkFiles(path.join(workspace, "svc"));
+    expect(cached).toEqual(first);
     await writeFile(path.join(workspace, "svc", "later.js"), "export const later = true;\n", "utf8");
-    const second = await walkFiles(path.join(workspace, "svc"));
-    expect(second).toEqual(first);
+    const stale = await walkFiles(path.join(workspace, "svc"));
+    expect(stale).toEqual(first);
     clearWalkCache();
-    const third = await walkFiles(path.join(workspace, "svc"));
-    expect(third.some((file) => file.endsWith("later.js"))).toBe(true);
+    const refreshed = await walkFiles(path.join(workspace, "svc"));
+    expect(refreshed.some((file) => file.endsWith("later.js"))).toBe(true);
   });
 
   it("treats a git repo root with no manifest as one service", async () => {
