@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Evidence, RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { detectorForEnvName, envNameLooksLikeDatastore, matchDatastoreDetectors } from "../registry/datastores.js";
+import { findPrismaProvider } from "./attribution.js";
 import { tagDatastoreAccess } from "./dataflow.js";
 import { appendAll } from "../util/append.js";
 import { hostFromUrl } from "../util/classify.js";
@@ -64,6 +65,7 @@ export async function extractSourceCalls(
   const files = await walkFiles(repoAbsPath);
   const calls: RawCall[] = [];
   const warnings: IngestWarning[] = [];
+  const prismaProvider = await findPrismaProvider(repoAbsPath);
 
   for (const file of files) {
     const ext = path.extname(file).toLowerCase();
@@ -80,7 +82,7 @@ export async function extractSourceCalls(
       const lines = new LineIndex(text);
       appendAll(calls, extractHttpCalls(serviceId, rel, text, env, lines));
       appendAll(calls, extractQueueCalls(serviceId, rel, text, lines));
-      const dbCalls = extractDbCalls(serviceId, rel, text, env, lines);
+      const dbCalls = extractDbCalls(serviceId, rel, text, env, lines, prismaProvider);
       appendAll(calls, dbCalls);
       appendAll(calls, tagDatastoreAccess(serviceId, rel, text, lines, dbCalls));
       appendAll(calls, extractEnvUrlCalls(serviceId, rel, text, env, lines));
@@ -236,6 +238,7 @@ function extractDbCalls(
   text: string,
   env: Record<string, string>,
   lines: LineIndex,
+  prismaProvider: string | undefined,
 ): RawCall[] {
   const calls: RawCall[] = [];
   for (const pattern of GENERIC_DB_PATTERNS) {
@@ -244,11 +247,11 @@ function extractDbCalls(
     while ((match = pattern.regex.exec(text)) !== null) {
       let hint = pattern.hint;
       if (hint === "DATABASE_URL" && env.DATABASE_URL) {
-        hint = hostFromUrl(env.DATABASE_URL) ?? "DATABASE_URL";
+        hint = datastoreHintFromUrl(env.DATABASE_URL) ?? hostFromUrl(env.DATABASE_URL) ?? "DATABASE_URL";
       } else if (hint === "REDIS_URL" && env.REDIS_URL) {
         hint = hostFromUrl(env.REDIS_URL) ?? "redis";
       } else if (hint === "prisma") {
-        hint = "prisma";
+        hint = prismaProvider ?? "prisma";
       }
       const line = lines.lineAt(match.index);
       calls.push({
@@ -307,6 +310,23 @@ function resolveTarget(
   }
 
   return pathName && pathName !== "/" ? { host, path: pathName } : { host };
+}
+
+function datastoreHintFromUrl(value: string): string | undefined {
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed.startsWith("postgres://") || trimmed.startsWith("postgresql://")) {
+    return "postgres";
+  }
+  if (trimmed.startsWith("mysql://")) {
+    return "mysql";
+  }
+  if (trimmed.startsWith("mongodb://") || trimmed.startsWith("mongodb+srv://")) {
+    return "mongodb";
+  }
+  if (trimmed.startsWith("redis://")) {
+    return "redis";
+  }
+  return undefined;
 }
 
 function protocolForEnv(envName: string, value: string): RawCall["protocol"] {

@@ -218,7 +218,9 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. It does not parse a full language AST
 - Inferred service-to-service data edges require the same resolved resource name on both the write and the read
 - Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
-- dbt extraction covers `sources`, `ref()`, and model files. Macros, snapshots, seeds, and incremental predicates are not fully modeled
+- dbt extraction covers `sources`, `ref()`, and model files. The warehouse adapter is read from `dbt_project.yml` / `profiles.yml` when those files are in the dbt repository. Macros, snapshots, seeds, incremental predicates, and profiles stored only in `~/.dbt` are not fully modeled
+- Prisma attribution reads `provider` from `schema.prisma`. A Prisma client with no readable schema stays labeled `prisma` and is not assumed to be Postgres
+- Read/write tagging binds each operation to a datastore mentioned in the same file. A repo that talks to more than one database can still be mis-attributed when a file uses a shared helper with no local client or URL
 - Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden
 - Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, GCS/S3 object layouts, and most SaaS warehouses are not first-class unless added as detectors
 
