@@ -169,6 +169,7 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
 
   linkGenericDatastores(datastores, edges, warnings);
   inferDataFlowEdges(services, edges);
+  inferObjectStoreFlowEdges(services, datastores, edges);
 
   const graph: AtlasGraph = {
     version: "1",
@@ -426,6 +427,18 @@ function resolveDatastoreHint(
   if (hint === "bigquery" || hint.startsWith("BIGQUERY_")) {
     return [...datastores.values()].find((node) => node.datastoreKind === "bigquery")?.id;
   }
+  if (hint === "gcs" || hint.startsWith("GCS_") || hint === "GOOGLE_CLOUD_STORAGE") {
+    return [...datastores.values()].find((node) => node.datastoreKind === "gcs")?.id;
+  }
+  if (hint === "s3" || hint.startsWith("S3_") || hint.startsWith("AWS_S3_")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "s3")?.id;
+  }
+  if (hint === "object-store" || hint.startsWith("RAW_STORE_") || hint === "MANIFEST_ROOT") {
+    return (
+      [...datastores.values()].find((node) => node.datastoreKind === "object-store")?.id ??
+      [...datastores.values()].find((node) => node.datastoreKind === "gcs" || node.datastoreKind === "s3")?.id
+    );
+  }
   return undefined;
 }
 
@@ -469,7 +482,7 @@ function addEdge(
   kind: Edge["kind"],
   contract: string | undefined,
   evidence: Evidence,
-  extra?: { resource?: string; confidence?: number; inferred?: boolean },
+  extra?: { resource?: string; confidence?: number; inferred?: boolean; reason?: string },
 ): void {
   const id = edgeId(from, to, kind, contract);
   const existing = edges.get(id);
@@ -479,6 +492,9 @@ function addEdge(
     }
     if (extra?.confidence !== undefined) {
       existing.confidence = Math.max(existing.confidence ?? 0, extra.confidence);
+    }
+    if (extra?.reason && !existing.reason) {
+      existing.reason = extra.reason;
     }
     return;
   }
@@ -494,6 +510,9 @@ function addEdge(
   }
   if (extra?.inferred) {
     edge.inferred = true;
+  }
+  if (extra?.reason) {
+    edge.reason = extra.reason;
   }
   edges.set(id, edge);
 }
@@ -533,6 +552,7 @@ function inferDataFlowEdges(services: Map<string, ServiceNode>, edges: Map<strin
           resource,
           confidence,
           inferred: true,
+          reason: `writer and reader share resource ${resource}`,
         });
         const inferred = edges.get(edgeId(write.from, read.from, "data-read", `flow:${resource}`));
         if (inferred) {
@@ -545,6 +565,129 @@ function inferDataFlowEdges(services: Map<string, ServiceNode>, edges: Map<strin
       }
     }
   }
+}
+
+function inferObjectStoreFlowEdges(
+  services: Map<string, ServiceNode>,
+  datastores: Map<string, DatastoreNode>,
+  edges: Map<string, Edge>,
+): void {
+  const objectStoreIds = new Set(
+    [...datastores.values()]
+      .filter((node) => node.datastoreKind === "gcs" || node.datastoreKind === "s3" || node.datastoreKind === "object-store")
+      .map((node) => node.id),
+  );
+  if (objectStoreIds.size === 0) {
+    return;
+  }
+
+  const writes = new Map<string, Edge[]>();
+  const reads = new Map<string, Edge[]>();
+  const mentions = new Map<string, Edge[]>();
+
+  for (const edge of edges.values()) {
+    if (!services.has(edge.from) || !objectStoreIds.has(edge.to)) {
+      continue;
+    }
+    const resource = edge.resource ?? resourceFromContract(edge.contract);
+    if (!resource) {
+      continue;
+    }
+    if (edge.kind === "data-write") {
+      pushEdge(writes, resource, edge);
+    } else if (edge.kind === "data-read" && !edge.inferred) {
+      pushEdge(reads, resource, edge);
+    }
+    if (resource.startsWith("config:")) {
+      pushEdge(mentions, resource, edge);
+    }
+  }
+
+  for (const [resource, writeEdges] of writes) {
+    const readEdges = reads.get(resource) ?? [];
+    for (const write of writeEdges) {
+      for (const read of readEdges) {
+        if (write.from === read.from) {
+          continue;
+        }
+        emitObjectStoreFlow(edges, write, read, resource, objectStoreReason(resource));
+      }
+    }
+  }
+
+  for (const [resource, mentionEdges] of mentions) {
+    if ((writes.get(resource) ?? []).length > 0 && (reads.get(resource) ?? []).length > 0) {
+      continue;
+    }
+    const uniqueServices = [...new Set(mentionEdges.map((edge) => edge.from))].sort();
+    if (uniqueServices.length < 2) {
+      continue;
+    }
+    const from = uniqueServices[0];
+    const evidence = mentionEdges.find((edge) => edge.from === from)?.evidence[0];
+    if (!from || !evidence) {
+      continue;
+    }
+    for (const to of uniqueServices.slice(1)) {
+      addEdge(edges, from, to, "data-read", `flow:${resource}`, evidence, {
+        resource,
+        confidence: 0.45,
+        inferred: true,
+        reason: `services share raw-store config ${resource.slice("config:".length)}; producer direction is unknown`,
+      });
+    }
+  }
+}
+
+function emitObjectStoreFlow(
+  edges: Map<string, Edge>,
+  write: Edge,
+  read: Edge,
+  resource: string,
+  reason: string,
+): void {
+  const confidence = Math.min(write.confidence ?? 0.6, read.confidence ?? 0.6);
+  const evidence = write.evidence[0] ?? read.evidence[0];
+  if (!evidence) {
+    return;
+  }
+  addEdge(edges, write.from, read.from, "data-read", `flow:${resource}`, evidence, {
+    resource,
+    confidence,
+    inferred: true,
+    reason,
+  });
+  const inferred = edges.get(edgeId(write.from, read.from, "data-read", `flow:${resource}`));
+  if (!inferred) {
+    return;
+  }
+  inferred.reason = reason;
+  for (const item of read.evidence) {
+    if (!inferred.evidence.some((existing) => existing.file === item.file && existing.line === item.line)) {
+      inferred.evidence.push(item);
+    }
+  }
+}
+
+function objectStoreReason(resource: string): string {
+  if (resource.startsWith("config:")) {
+    return `producer and consumer share raw-store config ${resource.slice("config:".length)}`;
+  }
+  return `producer and consumer share object-store bucket or prefix ${resource}`;
+}
+
+function resourceFromContract(contract: string | undefined): string | undefined {
+  if (!contract) {
+    return undefined;
+  }
+  const match = contract.match(/^(?:read|write):(.+)$/);
+  return match?.[1];
+}
+
+function pushEdge(map: Map<string, Edge[]>, key: string, edge: Edge): void {
+  const list = map.get(key) ?? [];
+  list.push(edge);
+  map.set(key, list);
 }
 
 function applyOverrides(graph: AtlasGraph, overrides: WorkspaceOverrides | undefined): void {
