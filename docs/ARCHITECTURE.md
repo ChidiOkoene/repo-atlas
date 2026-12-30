@@ -158,14 +158,14 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 5. **Parse Terraform** (`.tf`) across the workspace with a linear brace scanner. Datastore, queue/topic, and matched service resources become infra hints with `file:line` evidence.
 6. **Parse OpenAPI** (`openapi.yaml` / `swagger.json`, …) inside each repo into endpoints.
 7. **Parse Protobuf** (`.proto`) into gRPC endpoints (`Service/Method`) and **GraphQL** (`.graphql`, `.gql`) into Query/Mutation/Subscription fields, including `extend type` roots.
-8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges. Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
+8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges bound to the adapter in `profiles.yml` or `dbt_project.yml` (for example BigQuery). Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
 9. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
    - HTTP clients (`fetch`, `axios`, `httpx`, `requests`)
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
    - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, …) resolved through Compose/K8s env
    - queue publish/subscribe topic literals
    - datastore URLs, env-var patterns, and client constructors from the open detector registry (including Qdrant, BigQuery, GCS, S3, and object-store)
-10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence. Object-store writes and reads use bucket or prefix resources, or shared raw-store config names.
+10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence. Each operation is bound to a datastore detected in that same file. Prisma uses the `schema.prisma` provider rather than a Postgres default. Object-store writes and reads use bucket or prefix resources, or shared raw-store config names.
 11. **Infer producer-to-consumer object-store edges** when two services write and read the same bucket or prefix, or share `RAW_STORE_BACKEND`, `RAW_STORE_ROOT`, or `MANIFEST_ROOT`.
 12. **Return `IngestInventory`.** No graph merging happens here.
 
