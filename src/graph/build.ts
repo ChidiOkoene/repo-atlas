@@ -411,13 +411,16 @@ function resolveDatastoreHint(
   if (direct?.startsWith("datastore:")) {
     return direct;
   }
-  if (hint === "DATABASE_URL" || hint === "prisma") {
+  if (hint === "DATABASE_URL") {
     const concrete = [...datastores.values()].filter((node) => node.datastoreKind !== "unknown" && node.datastoreKind !== "redis");
     if (concrete.length === 1) {
       return concrete[0]?.id;
     }
     const postgres = [...datastores.values()].find((node) => node.datastoreKind === "postgres");
     return postgres?.id;
+  }
+  if (hint === "prisma" || hint === "dbt") {
+    return undefined;
   }
   if (hint === "REDIS_URL") {
     return [...datastores.values()].find((node) => node.datastoreKind === "redis")?.id;
@@ -427,6 +430,15 @@ function resolveDatastoreHint(
   }
   if (hint === "bigquery" || hint.startsWith("BIGQUERY_")) {
     return [...datastores.values()].find((node) => node.datastoreKind === "bigquery")?.id;
+  }
+  if (hint === "mysql" || hint.startsWith("MYSQL_")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "mysql")?.id;
+  }
+  if (hint === "postgres" || hint.startsWith("POSTGRES")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "postgres")?.id;
+  }
+  if (hint === "sqlite") {
+    return [...datastores.values()].find((node) => node.datastoreKind === "sqlite")?.id;
   }
   if (hint === "gcs" || hint.startsWith("GCS_") || hint === "GOOGLE_CLOUD_STORAGE") {
     return [...datastores.values()].find((node) => node.datastoreKind === "gcs")?.id;
@@ -449,10 +461,12 @@ function linkGenericDatastores(
   warnings: AtlasGraph["warnings"],
 ): void {
   const generic = [...datastores.values()].filter(
-    (node) => node.name === "DATABASE_URL" || node.name === "prisma" || node.datastoreKind === "unknown",
+    (node) =>
+      node.name === "DATABASE_URL" ||
+      (node.datastoreKind === "unknown" && node.name !== "prisma" && node.name !== "dbt"),
   );
   const concrete = [...datastores.values()].filter(
-    (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma",
+    (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma" && node.name !== "dbt",
   );
   if (generic.length === 0 || concrete.length === 0) {
     return;
