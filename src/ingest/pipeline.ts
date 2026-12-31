@@ -5,7 +5,7 @@ import { extractGraphqlContracts } from "../extractors/graphql.js";
 import { extractGrpcClientCalls, extractProtobufContracts, type ProtoServiceRef } from "../extractors/protobuf.js";
 import { extractTerraform } from "../extractors/terraform.js";
 import { appendAll } from "../util/append.js";
-import { pathExists } from "../util/fs.js";
+import { configureScan, pathExists, resetScanRuntime } from "../util/fs.js";
 import { findComposeFiles, parseComposeFile } from "./compose.js";
 import { discoverRepos, readWorkspaceConfig } from "./discover.js";
 import { findKubernetesFiles, parseKubernetesFile } from "./kubernetes.js";
@@ -21,6 +21,15 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
 
   const warnings: IngestWarning[] = [];
   const config = await readWorkspaceConfig(workspace, warnings);
+  resetScanRuntime();
+  configureScan({
+    ...(config.maxFileBytes !== undefined ? { maxFileBytes: config.maxFileBytes } : {}),
+    onProgress: (visited, currentPath) => {
+      if (!process.env.VITEST) {
+        process.stderr.write(`repo-atlas: scanned ${visited} files (at ${currentPath})\n`);
+      }
+    },
+  });
   const discovered = await discoverRepos(workspace);
   appendAll(warnings, discovered.warnings);
   const repos = discovered.repos;
@@ -78,7 +87,10 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
     warnings.push(warning("terraform-parse", `Failed to parse Terraform files: ${message}`));
   }
 
-  for (const repo of repos) {
+  for (const [index, repo] of repos.entries()) {
+    if (!process.env.VITEST) {
+      process.stderr.write(`repo-atlas: ingesting ${repo.relPath} (${index + 1}/${repos.length})\n`);
+    }
     try {
       const openApiFiles = await findOpenApiFiles(repo.absPath);
       for (const file of openApiFiles) {

@@ -254,6 +254,7 @@ export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
   testEvidence?: TestEvidenceMode;
+  maxFileBytes?: number;
 }
 
 export interface DiscoveredRepo {

@@ -88,6 +88,12 @@ export function languageFromManifest(fileName: string): Language {
     case "AndroidManifest.xml":
       return "unknown";
     default:
+      if (/^requirements-.+\.txt$/i.test(fileName)) {
+        return "python";
+      }
+      if (/^Dockerfile\..+/i.test(fileName)) {
+        return "unknown";
+      }
       return "unknown";
   }
 }

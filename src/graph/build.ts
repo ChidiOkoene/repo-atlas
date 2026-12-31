@@ -23,6 +23,7 @@ import {
   topicSlug,
 } from "../domain/ids.js";
 import { warning } from "../domain/warnings.js";
+import { isGenericResourceName, normalizeQualifiedResource } from "../ingest/resources.js";
 import { layerForDatastoreKind } from "../registry/datastores.js";
 import { classifyDatastoreName, classifyQueueName, hostnameAliases } from "../util/classify.js";
 import { assignGraphLayers } from "./layers.js";
@@ -168,7 +169,7 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
   }
 
   linkGenericDatastores(datastores, edges, warnings);
-  inferDataFlowEdges(services, edges);
+  inferDataFlowEdges(services, datastores, edges);
   inferObjectStoreFlowEdges(services, datastores, edges);
 
   const graph: AtlasGraph = {
@@ -413,13 +414,16 @@ function resolveDatastoreHint(
   if (direct?.startsWith("datastore:")) {
     return direct;
   }
-  if (hint === "DATABASE_URL" || hint === "prisma") {
+  if (hint === "DATABASE_URL") {
     const concrete = [...datastores.values()].filter((node) => node.datastoreKind !== "unknown" && node.datastoreKind !== "redis");
     if (concrete.length === 1) {
       return concrete[0]?.id;
     }
     const postgres = [...datastores.values()].find((node) => node.datastoreKind === "postgres");
     return postgres?.id;
+  }
+  if (hint === "prisma" || hint === "dbt") {
+    return undefined;
   }
   if (hint === "REDIS_URL") {
     return [...datastores.values()].find((node) => node.datastoreKind === "redis")?.id;
@@ -429,6 +433,15 @@ function resolveDatastoreHint(
   }
   if (hint === "bigquery" || hint.startsWith("BIGQUERY_")) {
     return [...datastores.values()].find((node) => node.datastoreKind === "bigquery")?.id;
+  }
+  if (hint === "mysql" || hint.startsWith("MYSQL_")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "mysql")?.id;
+  }
+  if (hint === "postgres" || hint.startsWith("POSTGRES")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "postgres")?.id;
+  }
+  if (hint === "sqlite") {
+    return [...datastores.values()].find((node) => node.datastoreKind === "sqlite")?.id;
   }
   if (hint === "gcs" || hint.startsWith("GCS_") || hint === "GOOGLE_CLOUD_STORAGE") {
     return [...datastores.values()].find((node) => node.datastoreKind === "gcs")?.id;
@@ -451,10 +464,12 @@ function linkGenericDatastores(
   warnings: AtlasGraph["warnings"],
 ): void {
   const generic = [...datastores.values()].filter(
-    (node) => node.name === "DATABASE_URL" || node.name === "prisma" || node.datastoreKind === "unknown",
+    (node) =>
+      node.name === "DATABASE_URL" ||
+      (node.datastoreKind === "unknown" && node.name !== "prisma" && node.name !== "dbt"),
   );
   const concrete = [...datastores.values()].filter(
-    (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma",
+    (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma" && node.name !== "dbt",
   );
   if (generic.length === 0 || concrete.length === 0) {
     return;
@@ -520,12 +535,20 @@ function addEdge(
   edges.set(id, edge);
 }
 
-function inferDataFlowEdges(services: Map<string, ServiceNode>, edges: Map<string, Edge>): void {
+function inferDataFlowEdges(
+  services: Map<string, ServiceNode>,
+  datastores: Map<string, DatastoreNode>,
+  edges: Map<string, Edge>,
+): void {
   const writes = new Map<string, Edge[]>();
   const reads = new Map<string, Edge[]>();
   for (const edge of edges.values()) {
-    const resource = edge.resource ?? edge.contract;
-    if (!resource || !services.has(edge.from)) {
+    const rawResource = edge.resource ?? resourceFromAccessContract(edge.contract);
+    if (!rawResource || !services.has(edge.from) || edge.inferred) {
+      continue;
+    }
+    const resource = normalizeQualifiedResource(rawResource);
+    if (isGenericResourceName(resource)) {
       continue;
     }
     if (edge.kind === "data-write") {
@@ -544,6 +567,9 @@ function inferDataFlowEdges(services: Map<string, ServiceNode>, edges: Map<strin
     for (const write of writeEdges) {
       for (const read of readEdges) {
         if (write.from === read.from) {
+          continue;
+        }
+        if (!datastoresCompatible(datastores, write.to, read.to)) {
           continue;
         }
         const confidence = Math.min(write.confidence ?? 0.6, read.confidence ?? 0.6);
@@ -568,6 +594,30 @@ function inferDataFlowEdges(services: Map<string, ServiceNode>, edges: Map<strin
       }
     }
   }
+}
+
+function datastoresCompatible(
+  datastores: Map<string, DatastoreNode>,
+  writeTo: string,
+  readTo: string,
+): boolean {
+  if (writeTo === readTo) {
+    return true;
+  }
+  const writeStore = datastores.get(writeTo);
+  const readStore = datastores.get(readTo);
+  if (!writeStore || !readStore) {
+    return false;
+  }
+  return writeStore.datastoreKind !== "unknown" && writeStore.datastoreKind === readStore.datastoreKind;
+}
+
+function resourceFromAccessContract(contract: string | undefined): string | undefined {
+  if (!contract) {
+    return undefined;
+  }
+  const match = contract.match(/^(?:read|write):(.+)$/);
+  return match?.[1];
 }
 
 function inferObjectStoreFlowEdges(

@@ -2,6 +2,8 @@ import path from "node:path";
 import type { RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
+import { findDbtAdapter } from "./attribution.js";
+import { collectModuleConstants, resolveResourceName } from "./resources.js";
 import { asRecord, asString, tryParseYamlDocument } from "./yaml.js";
 
 const WRITE_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
@@ -34,6 +36,8 @@ const RESOURCE_HINTS: RegExp[] = [
   /\btable(?:_name|Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
   /\bbucket(?:_name)?\s*[:=]\s*["']([^"']+)["']/gi,
   /\bdataset(?:Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
+  /\bcollection(?:_name)?\s*[:=]\s*([A-Za-z_][A-Za-z0-9_]*)/gi,
+  /\btable(?:_name|Id|_id)?\s*[:=]\s*([A-Za-z_][A-Za-z0-9_]*)/gi,
 ];
 
 export interface DataflowExtractResult {
@@ -51,15 +55,15 @@ export function tagDatastoreAccess(
   if (dbCalls.length === 0) {
     return [];
   }
-  const fallbackHint = dbCalls[0]?.targetHint ?? "datastore";
-  const fallbackResource = firstResourceHint(text);
+  const constants = collectModuleConstants(text);
+  const fallbackResource = firstResourceHint(text, constants);
   const tagged: RawCall[] = [];
 
   for (const pattern of WRITE_PATTERNS) {
-    collectAccess(tagged, serviceId, file, text, lines, pattern, "write", fallbackHint, fallbackResource);
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "write", dbCalls, fallbackResource, constants);
   }
   for (const pattern of READ_PATTERNS) {
-    collectAccess(tagged, serviceId, file, text, lines, pattern, "read", fallbackHint, fallbackResource);
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "read", dbCalls, fallbackResource, constants);
   }
   return tagged;
 }
@@ -80,6 +84,8 @@ export async function extractDbtCalls(
     }
   }
 
+  const adapter = (await findDbtAdapter(repoAbsPath)) ?? "dbt";
+
   for (const file of files) {
     const rel = relativePosix(workspace, file);
     const base = path.basename(file).toLowerCase();
@@ -89,13 +95,13 @@ export async function extractDbtCalls(
         if (text === undefined) {
           continue;
         }
-        calls.push(...extractDbtYaml(serviceId, rel, text));
+        calls.push(...extractDbtYaml(serviceId, rel, text, adapter));
       } else if (base.endsWith(".sql")) {
         const text = await readTextIfSource(file);
         if (text === undefined) {
           continue;
         }
-        calls.push(...extractDbtSql(serviceId, rel, text, file));
+        calls.push(...extractDbtSql(serviceId, rel, text, file, adapter));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -145,8 +151,9 @@ function collectAccess(
   lines: LineIndex,
   pattern: { regex: RegExp; resourceGroup?: number },
   access: "read" | "write",
-  fallbackHint: string,
+  dbCalls: RawCall[],
   fallbackResource: string | undefined,
+  constants: Map<string, string>,
 ): void {
   pattern.regex.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -154,8 +161,11 @@ function collectAccess(
     if (/\.(?:search|retrieve)\s*\(/.test(match[0]) && !hasDatastoreContext(text, match.index)) {
       continue;
     }
-    const resource = cleanResource(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined) ?? fallbackResource;
+    const resource =
+      cleanResource(resolveResourceName(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined, constants)) ??
+      fallbackResource;
     const line = lines.lineAt(match.index);
+    const fallbackHint = hintForLine(dbCalls, line);
     const call: RawCall = {
       fromServiceId: serviceId,
       protocol: "db",
@@ -186,11 +196,11 @@ function hasDatastoreContext(text: string, index: number): boolean {
   return DATASTORE_CONTEXT.test(text.slice(start, end));
 }
 
-function firstResourceHint(text: string): string | undefined {
+function firstResourceHint(text: string, constants: Map<string, string>): string | undefined {
   for (const pattern of RESOURCE_HINTS) {
     pattern.lastIndex = 0;
     const match = pattern.exec(text);
-    const value = cleanResource(match?.[1]);
+    const value = cleanResource(resolveResourceName(match?.[1], constants));
     if (value) {
       return value;
     }
@@ -198,7 +208,20 @@ function firstResourceHint(text: string): string | undefined {
   return undefined;
 }
 
-function extractDbtYaml(serviceId: string, file: string, text: string): RawCall[] {
+function hintForLine(dbCalls: RawCall[], line: number): string {
+  let best = dbCalls[0];
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const call of dbCalls) {
+    const distance = Math.abs(call.evidence.line - line);
+    if (distance < bestDistance || (distance === bestDistance && call.evidence.line <= line)) {
+      best = call;
+      bestDistance = distance;
+    }
+  }
+  return best?.targetHint ?? "datastore";
+}
+
+function extractDbtYaml(serviceId: string, file: string, text: string, adapter: string): RawCall[] {
   const parsed = tryParseYamlDocument(text);
   const rec = asRecord(parsed.value);
   if (!rec) {
@@ -219,24 +242,24 @@ function extractDbtYaml(serviceId: string, file: string, text: string): RawCall[
       }
       const resource = sourceName ? `${sourceName}.${tableName}` : tableName;
       const line = findLine(text, tableName);
-      calls.push(dbtCall(serviceId, file, lines, line, "read", resource, "dbt-source"));
+      calls.push(dbtCall(serviceId, file, lines, line, "read", resource, "dbt-source", adapter));
     }
   }
   return calls;
 }
 
-function extractDbtSql(serviceId: string, file: string, text: string, absPath: string): RawCall[] {
+function extractDbtSql(serviceId: string, file: string, text: string, absPath: string, adapter: string): RawCall[] {
   const lines = new LineIndex(text);
   const calls: RawCall[] = [];
   const modelName = path.basename(absPath, path.extname(absPath));
   const writeLine = 1;
-  calls.push(dbtCall(serviceId, file, lines, writeLine, "write", modelName, "dbt-model"));
+  calls.push(dbtCall(serviceId, file, lines, writeLine, "write", modelName, "dbt-model", adapter));
 
   const sourceRef = /\{\{\s*source\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)\s*\}\}/g;
   let match: RegExpExecArray | null;
   while ((match = sourceRef.exec(text)) !== null) {
     const resource = `${match[1]}.${match[2]}`;
-    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-source"));
+    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-source", adapter));
   }
   const refCall = /\{\{\s*ref\s*\(\s*["']([^"']+)["']\s*\)\s*\}\}/g;
   while ((match = refCall.exec(text)) !== null) {
@@ -244,7 +267,7 @@ function extractDbtSql(serviceId: string, file: string, text: string, absPath: s
     if (!resource) {
       continue;
     }
-    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-ref"));
+    calls.push(dbtCall(serviceId, file, lines, lines.lineAt(match.index), "read", resource, "dbt-ref", adapter));
   }
   return calls;
 }
@@ -257,11 +280,12 @@ function dbtCall(
   access: "read" | "write",
   resource: string,
   extractor: string,
+  adapter: string,
 ): RawCall {
   return {
     fromServiceId: serviceId,
     protocol: "db",
-    targetHint: "dbt",
+    targetHint: adapter,
     access,
     resource,
     confidence: 0.95,
