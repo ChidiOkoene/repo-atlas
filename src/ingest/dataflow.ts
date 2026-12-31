@@ -31,6 +31,8 @@ const RESOURCE_HINTS: RegExp[] = [
   /\btable(?:_name|Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
   /\bbucket(?:_name)?\s*[:=]\s*["']([^"']+)["']/gi,
   /\bdataset(?:Id|_id)?\s*[:=]\s*["']([^"']+)["']/gi,
+  /\bcollection(?:_name)?\s*[:=]\s*([A-Za-z_][A-Za-z0-9_]*)/gi,
+  /\btable(?:_name|Id|_id)?\s*[:=]\s*([A-Za-z_][A-Za-z0-9_]*)/gi,
 ];
 
 export interface DataflowExtractResult {
@@ -145,11 +147,14 @@ function collectAccess(
   access: "read" | "write",
   dbCalls: RawCall[],
   fallbackResource: string | undefined,
+  constants: Map<string, string>,
 ): void {
   pattern.regex.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.regex.exec(text)) !== null) {
-    const resource = cleanResource(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined) ?? fallbackResource;
+    const resource =
+      cleanResource(resolveResourceName(pattern.resourceGroup ? match[pattern.resourceGroup] : undefined, constants)) ??
+      fallbackResource;
     const line = lines.lineAt(match.index);
     const fallbackHint = hintForLine(dbCalls, line);
     const call: RawCall = {
@@ -176,11 +181,11 @@ function collectAccess(
   }
 }
 
-function firstResourceHint(text: string): string | undefined {
+function firstResourceHint(text: string, constants: Map<string, string>): string | undefined {
   for (const pattern of RESOURCE_HINTS) {
     pattern.lastIndex = 0;
     const match = pattern.exec(text);
-    const value = cleanResource(match?.[1]);
+    const value = cleanResource(resolveResourceName(match?.[1], constants));
     if (value) {
       return value;
     }

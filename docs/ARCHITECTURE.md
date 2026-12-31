@@ -182,7 +182,7 @@ Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.
 3. Register hostname aliases (`orders`, `orders.default.svc`, package names).
 4. Convert `depends_on` and env host references into edges.
 5. Convert source calls into typed edges, creating topic or external nodes when needed.
-6. Infer service-to-service data edges when one service writes a resource another service reads, including shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, and combined evidence.
+6. Infer a data edge from service A to service B when A writes a resource that B reads, the names match after qualification (`project.dataset.table` → `dataset.table`), the name is not a short or generic token, and both sides resolve to the same or compatible datastore. Also infer producer-to-consumer edges for shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, `resource`, and combined evidence.
 7. Deduplicate edges by `(from, to, kind, contract)` and accumulate evidence.
 8. Apply workspace `repo-atlas.yaml` overrides that add, remove, or relabel edges and layers.
 9. Assign layers: ingestion, processing, storage, serving.
