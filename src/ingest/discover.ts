@@ -60,6 +60,9 @@ export async function readWorkspaceConfig(
   if (typeof rec.firm === "string") {
     config.firm = rec.firm;
   }
+  if (typeof rec.maxFileBytes === "number" && Number.isFinite(rec.maxFileBytes) && rec.maxFileBytes > 0) {
+    config.maxFileBytes = rec.maxFileBytes;
+  }
   return config;
 }
 
@@ -74,6 +77,11 @@ export async function discoverRepos(workspace: string): Promise<DiscoverResult> 
     for (const rel of monorepo.packageDirs) {
       await addRepo(workspace, rel, repos, seen, warnings);
     }
+  }
+
+  if (!monorepo && (await isGitRepo(workspace)) && !(await hasGitRepoChildren(workspace))) {
+    await addRepo(workspace, ".", repos, seen, warnings, { allowMissingManifest: true });
+    return { repos, warnings };
   }
 
   const entries = await listDirEntries(workspace);
@@ -103,8 +111,8 @@ export async function discoverRepos(workspace: string): Promise<DiscoverResult> 
     }
   }
 
-  if (!monorepo && rootManifest && repos.length === 0) {
-    await addRepo(workspace, ".", repos, seen, warnings);
+  if (!monorepo && repos.length === 0 && (rootManifest || (await findNestedManifest(workspace)))) {
+    await addRepo(workspace, ".", repos, seen, warnings, { allowMissingManifest: true });
   }
 
   return { repos, warnings };
@@ -116,18 +124,21 @@ async function addRepo(
   repos: DiscoveredRepo[],
   seen: Set<string>,
   warnings: IngestWarning[],
+  options: { allowMissingManifest?: boolean } = {},
 ): Promise<void> {
   const normalized = relPath === "." ? "." : relPath.split(path.sep).join("/");
   if (seen.has(normalized)) {
     return;
   }
   const absPath = path.resolve(workspace, normalized);
-  const manifest = await findManifestShallow(absPath);
-  if (!manifest) {
+  const manifest = (await findManifestShallow(absPath)) ?? (await findNestedManifestEntry(absPath));
+  if (!manifest && !options.allowMissingManifest) {
     return;
   }
-  const language = await detectLanguage(absPath, manifest.file);
-  const name = await readRepoName(absPath, manifest.file, path.basename(absPath === workspace ? workspace : absPath));
+  const language = manifest ? await detectLanguage(absPath, manifest.file) : "unknown";
+  const name = manifest
+    ? await readRepoName(absPath, manifest.file, path.basename(absPath === workspace ? workspace : absPath))
+    : path.basename(absPath);
   const packageMeta = await readPackageMeta(absPath, workspace);
   const pythonInstall = language === "python" ? await detectPythonInstall(absPath) : undefined;
   const id = normalized === "." ? path.basename(workspace) : normalized;
@@ -149,7 +160,7 @@ async function addRepo(
   }
   repos.push(repo);
   seen.add(normalized);
-  if (manifest.nested) {
+  if (manifest?.nested) {
     warnings.push(
       warning("nested-manifest", `Discovered nested manifest ${manifest.file} under ${normalized}`, normalized),
     );
@@ -235,20 +246,29 @@ async function findNestedRepo(dir: string): Promise<string | undefined> {
   return undefined;
 }
 
-async function findManifest(
-  repoPath: string,
-): Promise<(typeof MANIFESTS)[number] | undefined> {
+async function findManifest(repoPath: string): Promise<string | undefined> {
   for (const manifest of MANIFESTS) {
     if (await pathExists(path.join(repoPath, manifest))) {
       return manifest;
     }
   }
-  return undefined;
+  let entries: Array<{ name: string; isDirectory: boolean }>;
+  try {
+    entries = await listDirEntries(repoPath);
+  } catch {
+    return undefined;
+  }
+  const variant = entries
+    .filter((entry) => !entry.isDirectory)
+    .map((entry) => entry.name)
+    .sort()
+    .find((name) => /^requirements-.+\.txt$/i.test(name) || /^Dockerfile\..+/i.test(name));
+  return variant;
 }
 
 async function findManifestShallow(
   repoPath: string,
-): Promise<{ file: (typeof MANIFESTS)[number]; nested: boolean } | undefined> {
+): Promise<{ file: string; nested: boolean } | undefined> {
   const direct = await findManifest(repoPath);
   if (direct) {
     return { file: direct, nested: false };
@@ -261,9 +281,61 @@ async function findManifestShallow(
   return file ? { file, nested: true } : undefined;
 }
 
+async function findNestedManifest(repoPath: string): Promise<boolean> {
+  return (await findNestedManifestEntry(repoPath)) !== undefined;
+}
+
+async function findNestedManifestEntry(
+  repoPath: string,
+): Promise<{ file: string; nested: boolean } | undefined> {
+  const nested = await findNestedRepo(repoPath);
+  if (nested) {
+    const file = await findManifest(path.join(repoPath, nested));
+    if (file) {
+      return { file, nested: true };
+    }
+  }
+  const entries = await listDirEntries(repoPath);
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory || entry.name.startsWith(".")) {
+      continue;
+    }
+    const child = path.join(repoPath, entry.name);
+    const file = await findManifest(child);
+    if (file) {
+      return { file, nested: true };
+    }
+    const deeper = await findNestedRepo(child);
+    if (deeper) {
+      const nestedFile = await findManifest(path.join(child, deeper));
+      if (nestedFile) {
+        return { file: nestedFile, nested: true };
+      }
+    }
+  }
+  return undefined;
+}
+
+async function isGitRepo(dir: string): Promise<boolean> {
+  return pathExists(path.join(dir, ".git"));
+}
+
+async function hasGitRepoChildren(dir: string): Promise<boolean> {
+  const entries = await listDirEntries(dir);
+  for (const entry of entries) {
+    if (!entry.isDirectory || entry.name.startsWith(".")) {
+      continue;
+    }
+    if (await isGitRepo(path.join(dir, entry.name))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function detectLanguage(
   repoPath: string,
-  manifest: (typeof MANIFESTS)[number],
+  manifest: string,
 ): Promise<Language> {
   const base = languageFromManifest(manifest);
   if (base !== "javascript") {
@@ -350,12 +422,20 @@ async function detectPythonInstall(repoPath: string): Promise<PythonInstall> {
   if (await pathExists(path.join(repoPath, "requirements.txt"))) {
     return "requirements";
   }
+  try {
+    const entries = await listDirEntries(repoPath);
+    if (entries.some((entry) => !entry.isDirectory && /^requirements-.+\.txt$/i.test(entry.name))) {
+      return "requirements";
+    }
+  } catch {
+    return "editable";
+  }
   return "editable";
 }
 
 async function readRepoName(
   repoPath: string,
-  manifest: (typeof MANIFESTS)[number],
+  manifest: string,
   fallback: string,
 ): Promise<string> {
   const manifestPath = path.join(repoPath, manifest);
@@ -363,6 +443,9 @@ async function readRepoName(
     return fallback;
   }
   const text = await readText(manifestPath);
+  if (/^requirements-.+\.txt$/i.test(manifest) || /^Dockerfile\..+/i.test(manifest)) {
+    return fallback;
+  }
   switch (manifest) {
     case "package.json": {
       const parsed = tryParseJson(text);
@@ -395,9 +478,7 @@ async function readRepoName(
     case "dbt_project.yml":
     case "dbt_project.yaml":
       return fallback;
-    default: {
-      const exhaustive: never = manifest;
-      return exhaustive;
-    }
+    default:
+      return fallback;
   }
 }

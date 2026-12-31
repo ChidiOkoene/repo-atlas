@@ -152,24 +152,24 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 `ingestWorkspace()` in `src/ingest/pipeline.ts`:
 
 1. **Resolve workspace** and optional `atlas.config.json` (`firm` name).
-2. **Discover repositories.** Immediate child directories with a known manifest become services. Directory name is the service identity; package name is an alias.
+2. **Discover repositories.** Immediate child directories with a known manifest become services. Recognized manifests include `requirements-*.txt`, nested `pyproject.toml`, and `Dockerfile.*`. A git repository root with no recognized manifest is treated as one service. Directory name is the service identity; package name is an alias. Walks skip `.gitignore` matches, common data directories, `*.parquet` / `*.jsonl`, and notebook checkpoints.
 3. **Parse Compose** at the workspace root (`docker-compose.yml`, `compose.yaml`, …). Classify image-only services as datastores or queues. Record env, ports, and `depends_on`.
 4. **Parse Kubernetes YAML** under `k8s/`, `kubernetes/`, `manifests/`, or `deploy/`. Deployments contribute env and ports; Services contribute ports.
 5. **Parse Terraform** (`.tf`) across the workspace with a linear brace scanner. Datastore, queue/topic, and matched service resources become infra hints with `file:line` evidence.
 6. **Parse OpenAPI** (`openapi.yaml` / `swagger.json`, …) inside each repo into endpoints.
 7. **Parse Protobuf** (`.proto`) into gRPC endpoints (`Service/Method`) and **GraphQL** (`.graphql`, `.gql`) into Query/Mutation/Subscription fields, including `extend type` roots.
-8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges. Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
+8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges bound to the adapter in `profiles.yml` or `dbt_project.yml` (for example BigQuery). Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
 9. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
    - HTTP clients (`fetch`, `axios`, `httpx`, `requests`)
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
    - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, `NEXT_PUBLIC_*`, `EXPO_PUBLIC_*`, `import.meta.env.*`, …) resolved through Compose/K8s env and source defaults such as `os.getenv("X", "https://...")`
    - queue publish/subscribe topic literals
    - datastore URLs, env-var patterns, and client constructors from the open detector registry (including Qdrant, BigQuery, GCS, S3, and object-store)
-10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence. Object-store writes and reads use bucket or prefix resources, or shared raw-store config names.
+10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence. Each operation is bound to a datastore detected in that same file. Prisma uses the `schema.prisma` provider rather than a Postgres default. Object-store writes and reads use bucket or prefix resources, or shared raw-store config names.
 11. **Infer producer-to-consumer object-store edges** when two services write and read the same bucket or prefix, or share `RAW_STORE_BACKEND`, `RAW_STORE_ROOT`, or `MANIFEST_ROOT`.
 12. **Return `IngestInventory`.** No graph merging happens here.
 
-Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning.
+Extractors are linear scanners plus YAML/JSON parsers. They are deterministic and fast, and they miss dynamic dispatch, generated clients, and nonstandard wrappers. Comment masking preserves line numbers. Files larger than 2 MiB are skipped with a warning unless `maxFileBytes` is configured. Ingest emits progress to stderr and caches directory walks for the current run.
 
 Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.config.json` files produce structured warnings and do not abort the rest of the ingest. UTF-8 BOMs are stripped. Binary source files are skipped.
 
@@ -182,7 +182,7 @@ Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.
 3. Register hostname aliases (`orders`, `orders.default.svc`, package names, and `repo-atlas.yaml` `aliases` hostnames).
 4. Convert `depends_on` and env host references into edges.
 5. Convert source calls into typed edges, creating topic or external nodes when needed.
-6. Infer service-to-service data edges when one service writes a resource another service reads, including shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, and combined evidence.
+6. Infer a data edge from service A to service B when A writes a resource that B reads, the names match after qualification (`project.dataset.table` → `dataset.table`), the name is not a short or generic token, and both sides resolve to the same or compatible datastore. Also infer producer-to-consumer edges for shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, `resource`, and combined evidence.
 7. Deduplicate edges by `(from, to, kind, contract)` and accumulate evidence.
 8. Apply workspace `repo-atlas.yaml` overrides that add, remove, or relabel edges and layers.
 9. Assign layers: ingestion, processing, storage, serving.

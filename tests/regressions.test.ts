@@ -6,6 +6,7 @@ import { runCli } from "../src/cli.js";
 import { buildGraph } from "../src/graph/build.js";
 import { ingestWorkspace } from "../src/ingest/pipeline.js";
 import { extractSourceCalls } from "../src/ingest/source.js";
+import { configureScan, resetScanRuntime } from "../src/util/fs.js";
 import { MAX_MERMAID_EDGES, renderContainerDiagram, renderServiceNeighborhood } from "../src/vault/mermaid.js";
 import { writeVault } from "../src/vault/render.js";
 import type { AtlasGraph, Edge } from "../src/domain/types.js";
@@ -58,6 +59,8 @@ describe("large-file stack overflow", () => {
       "svc/package.json": JSON.stringify({ name: "svc" }),
       "svc/src/huge.ts": line.repeat(200_000),
     });
+    resetScanRuntime();
+    configureScan({ maxFileBytes: 20 * 1024 * 1024 });
     const started = Date.now();
     const extracted = await extractSourceCalls(workspace, "svc", path.join(workspace, "svc"), {});
     const elapsed = Date.now() - started;
