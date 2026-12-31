@@ -16,6 +16,7 @@ import {
   datastoreId,
   edgeId,
   externalId,
+  isAggregatedEdgeKind,
   queueId,
   safeFolderName,
   serviceId,
@@ -29,6 +30,37 @@ import { classifyDatastoreName, classifyQueueName, hostnameAliases } from "../ut
 import { assignGraphLayers } from "./layers.js";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "0.0.0.0"]);
+const MAX_EDGE_EVIDENCE = 10;
+const MAX_EDGE_RESOURCES = 50;
+const GRAPH_EDGE_WARN_THRESHOLD = 2000;
+
+interface GraphBuildState {
+  evidenceKeys: Map<string, Set<string>>;
+  resourceSets: Map<string, Set<string>>;
+  writersByResource: Map<string, Set<string>>;
+  readersByResource: Map<string, Set<string>>;
+  writerDatastores: Map<string, Set<string>>;
+  readerDatastores: Map<string, Set<string>>;
+  serviceWriteConfidence: Map<string, number>;
+  serviceReadConfidence: Map<string, number>;
+  dbtOriginDatastores: Set<string>;
+  dbtFilesByService: Map<string, Set<string>>;
+}
+
+function createBuildState(): GraphBuildState {
+  return {
+    evidenceKeys: new Map(),
+    resourceSets: new Map(),
+    writersByResource: new Map(),
+    readersByResource: new Map(),
+    writerDatastores: new Map(),
+    readerDatastores: new Map(),
+    serviceWriteConfidence: new Map(),
+    serviceReadConfidence: new Map(),
+    dbtOriginDatastores: new Set(),
+    dbtFilesByService: new Map(),
+  };
+}
 
 export function buildGraph(inventory: IngestInventory): AtlasGraph {
   const aliasToNode = new Map<string, string>();
@@ -43,6 +75,7 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
   const datastoreIds = new UniqueIdAllocator();
   const externalIds = new UniqueIdAllocator();
   const warnings = [...inventory.warnings];
+  const state = createBuildState();
 
   for (const repo of inventory.repos) {
     const allocated = allocateService(serviceIds, repo.id, warnings);
@@ -165,7 +198,7 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     if (!from || !to || from === to) {
       continue;
     }
-    addEdge(edges, from, to, edgeKindForTarget(to), undefined, dep.evidence);
+    addEdge(edges, from, to, edgeKindForTarget(to), undefined, dep.evidence, undefined, state);
   }
 
   for (const call of inventory.calls) {
@@ -182,12 +215,13 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
       datastoreIds,
       externalIds,
       warnings,
+      state,
     );
   }
 
-  linkGenericDatastores(datastores, edges, warnings);
-  inferDataFlowEdges(services, datastores, edges);
-  inferObjectStoreFlowEdges(services, datastores, edges);
+  linkGenericDatastores(datastores, edges, warnings, state);
+  inferDataFlowEdges(services, datastores, edges, warnings, state);
+  inferObjectStoreFlowEdges(services, datastores, edges, state);
 
   const graph: AtlasGraph = {
     version: "1",
@@ -201,9 +235,10 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     edges: [...edges.values()].sort((a, b) => a.id.localeCompare(b.id)),
     warnings,
   };
-  applyOverrides(graph, inventory.overrides);
+  applyOverrides(graph, inventory.overrides, state);
   assignGraphLayers(graph, inventory.overrides?.layers);
   graph.edges = [...graph.edges].sort((a, b) => a.id.localeCompare(b.id));
+  warnIfGraphTooLarge(graph);
   return graph;
 }
 
@@ -297,6 +332,7 @@ function applyCall(
   datastoreIds: UniqueIdAllocator,
   externalIds: UniqueIdAllocator,
   warnings: AtlasGraph["warnings"],
+  state: GraphBuildState,
 ): void {
   const from = repoIdToNode.get(call.fromServiceId) ?? resolveAlias(aliasToNode, call.fromServiceId);
   if (!from || !services.has(from)) {
@@ -328,6 +364,8 @@ function applyCall(
       subscribe ? "queue-subscribe" : "queue-publish",
       topic,
       call.evidence,
+      undefined,
+      state,
     );
     return;
   }
@@ -356,25 +394,34 @@ function applyCall(
         target = id;
       }
     }
+    if (isDbtOriginCall(call)) {
+      state.dbtOriginDatastores.add(target);
+      recordDbtFile(state, from, call.evidence.file);
+    }
     if (call.access === "read" || call.access === "write") {
+      const kind = call.access === "write" ? "data-write" : "data-read";
       addEdge(
         edges,
         from,
         target,
-        call.access === "write" ? "data-write" : "data-read",
-        call.resource ?? call.contract,
+        kind,
+        undefined,
         call.evidence,
         {
           ...(call.resource ? { resource: call.resource } : {}),
           ...(call.confidence !== undefined ? { confidence: call.confidence } : {}),
         },
+        state,
       );
+      if (call.resource) {
+        indexServiceResource(state, call.access, call.resource, from, target, call.confidence);
+      }
       return;
     }
-    addEdge(edges, from, target, "db-access", call.resource, call.evidence, {
+    addEdge(edges, from, target, "db-access", undefined, call.evidence, {
       ...(call.resource ? { resource: call.resource } : {}),
       ...(call.confidence !== undefined ? { confidence: call.confidence } : {}),
-    });
+    }, state);
     return;
   }
 
@@ -389,7 +436,7 @@ function applyCall(
     if (!target || !services.has(target) || target === from) {
       return;
     }
-    addEdge(edges, from, target, "grpc", call.contract, call.evidence);
+    addEdge(edges, from, target, "grpc", call.contract, call.evidence, undefined, state);
     return;
   }
 
@@ -419,7 +466,7 @@ function applyCall(
         : "http";
   addEdge(edges, from, target, kind, call.contract, call.evidence, {
     ...(call.confidence !== undefined ? { confidence: call.confidence } : {}),
-  });
+  }, state);
 }
 
 function resolveDatastoreHint(
@@ -479,11 +526,13 @@ function linkGenericDatastores(
   datastores: Map<string, DatastoreNode>,
   edges: Map<string, Edge>,
   warnings: AtlasGraph["warnings"],
+  state: GraphBuildState,
 ): void {
   const generic = [...datastores.values()].filter(
     (node) =>
-      node.name === "DATABASE_URL" ||
-      (node.datastoreKind === "unknown" && node.name !== "prisma" && node.name !== "dbt"),
+      (node.name === "DATABASE_URL" ||
+        (node.datastoreKind === "unknown" && node.name !== "prisma" && node.name !== "dbt")) &&
+      !isDbtOriginDatastore(node, state),
   );
   const concrete = [...datastores.values()].filter(
     (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma" && node.name !== "dbt",
@@ -499,11 +548,12 @@ function linkGenericDatastores(
     if (node.id === target.id) {
       continue;
     }
-    for (const edge of edges.values()) {
-      if (edge.to === node.id) {
-        edge.to = target.id;
-        edge.id = edgeId(edge.from, edge.to, edge.kind, edge.contract);
+    const snapshot = [...edges.values()];
+    for (const edge of snapshot) {
+      if (edge.to !== node.id) {
+        continue;
       }
+      retargetEdge(edges, edge, edge.from, target.id, edge.kind, edge.contract, state);
     }
     datastores.delete(node.id);
     warnings.push(warning("datastore-dedup", `Linked generic datastore ${node.name} to ${target.name}`));
@@ -518,12 +568,15 @@ function addEdge(
   contract: string | undefined,
   evidence: Evidence,
   extra?: { resource?: string; confidence?: number; inferred?: boolean; reason?: string },
+  state?: GraphBuildState,
 ): void {
   const id = edgeId(from, to, kind, contract);
   const existing = edges.get(id);
+  const aggregated = isAggregatedEdgeKind(kind);
   if (existing) {
-    if (!existing.evidence.some((item) => item.file === evidence.file && item.line === evidence.line)) {
-      existing.evidence.push(evidence);
+    mergeEvidence(existing, evidence, state, aggregated);
+    if (extra?.resource) {
+      mergeResource(existing, extra.resource, state, aggregated);
     }
     if (extra?.confidence !== undefined) {
       existing.confidence = Math.max(existing.confidence ?? 0, extra.confidence);
@@ -531,14 +584,14 @@ function addEdge(
     if (extra?.reason && !existing.reason) {
       existing.reason = extra.reason;
     }
+    if (extra?.inferred) {
+      existing.inferred = true;
+    }
     return;
   }
   const edge: Edge = { id, from, to, kind, evidence: [evidence] };
-  if (contract) {
+  if (contract && !aggregated) {
     edge.contract = contract;
-  }
-  if (extra?.resource) {
-    edge.resource = extra.resource;
   }
   if (extra?.confidence !== undefined) {
     edge.confidence = extra.confidence;
@@ -549,6 +602,15 @@ function addEdge(
   if (extra?.reason) {
     edge.reason = extra.reason;
   }
+  if (aggregated) {
+    edge.evidenceCount = 1;
+    rememberEvidenceKey(state, id, evidence);
+    if (extra?.resource) {
+      mergeResource(edge, extra.resource, state, true);
+    }
+  } else if (extra?.resource) {
+    edge.resource = extra.resource;
+  }
   edges.set(id, edge);
 }
 
@@ -556,61 +618,98 @@ function inferDataFlowEdges(
   services: Map<string, ServiceNode>,
   datastores: Map<string, DatastoreNode>,
   edges: Map<string, Edge>,
+  warnings: AtlasGraph["warnings"],
+  state: GraphBuildState,
 ): void {
-  const writes = new Map<string, Edge[]>();
-  const reads = new Map<string, Edge[]>();
-  for (const edge of edges.values()) {
-    const rawResource = edge.resource ?? resourceFromAccessContract(edge.contract);
-    if (!rawResource || !services.has(edge.from) || edge.inferred) {
-      continue;
-    }
-    const resource = normalizeQualifiedResource(rawResource);
+  const shared = new Map<string, { writer: string; reader: string; resources: Set<string> }>();
+  for (const [resource, writers] of state.writersByResource) {
     if (isGenericResourceName(resource)) {
       continue;
     }
-    if (edge.kind === "data-write") {
-      const list = writes.get(resource) ?? [];
-      list.push(edge);
-      writes.set(resource, list);
-    } else if (edge.kind === "data-read") {
-      const list = reads.get(resource) ?? [];
-      list.push(edge);
-      reads.set(resource, list);
+    const readers = state.readersByResource.get(resource);
+    if (!readers) {
+      continue;
     }
-  }
-
-  for (const [resource, writeEdges] of writes) {
-    const readEdges = reads.get(resource) ?? [];
-    for (const write of writeEdges) {
-      for (const read of readEdges) {
-        if (write.from === read.from) {
+    for (const writer of writers) {
+      if (!services.has(writer)) {
+        continue;
+      }
+      for (const reader of readers) {
+        if (writer === reader || !services.has(reader)) {
           continue;
         }
-        if (!datastoresCompatible(datastores, write.to, read.to)) {
+        if (!resourceDatastoresCompatible(datastores, state, resource, writer, reader)) {
           continue;
         }
-        const confidence = Math.min(write.confidence ?? 0.6, read.confidence ?? 0.6);
-        const evidence = write.evidence[0] ?? read.evidence[0];
-        if (!evidence) {
-          continue;
-        }
-        addEdge(edges, write.from, read.from, "data-read", `flow:${resource}`, evidence, {
-          resource,
-          confidence,
-          inferred: true,
-          reason: `writer and reader share resource ${resource}`,
-        });
-        const inferred = edges.get(edgeId(write.from, read.from, "data-read", `flow:${resource}`));
-        if (inferred) {
-          for (const item of read.evidence) {
-            if (!inferred.evidence.some((existing) => existing.file === item.file && existing.line === item.line)) {
-              inferred.evidence.push(item);
-            }
-          }
-        }
+        const key = `${writer}\0${reader}`;
+        const current = shared.get(key) ?? { writer, reader, resources: new Set<string>() };
+        current.resources.add(resource);
+        shared.set(key, current);
       }
     }
   }
+
+  const duplicatePairs = findDuplicateDbtPairs(services, state, warnings);
+
+  for (const pair of [...shared.values()].sort((a, b) => `${a.writer}->${a.reader}`.localeCompare(`${b.writer}->${b.reader}`))) {
+    if (duplicatePairs.has(`${pair.writer}\0${pair.reader}`) || duplicatePairs.has(`${pair.reader}\0${pair.writer}`)) {
+      continue;
+    }
+    const writeEdge = findServiceDatastoreEdge(edges, pair.writer, "data-write");
+    const readEdge = findServiceDatastoreEdge(edges, pair.reader, "data-read");
+    const evidence = writeEdge?.evidence[0] ?? readEdge?.evidence[0];
+    if (!evidence) {
+      continue;
+    }
+    const writeConfidence = state.serviceWriteConfidence.get(pair.writer) ?? writeEdge?.confidence ?? 0.6;
+    const readConfidence = state.serviceReadConfidence.get(pair.reader) ?? readEdge?.confidence ?? 0.6;
+    const resources = [...pair.resources].sort((a, b) => a.localeCompare(b));
+    const firstResource = resources[0];
+    const reason =
+      resources.length === 1
+        ? `writer and reader share resource ${firstResource}`
+        : `writer and reader share ${resources.length} resources`;
+    addEdge(edges, pair.writer, pair.reader, "data-read", undefined, evidence, {
+      ...(firstResource ? { resource: firstResource } : {}),
+      confidence: Math.min(writeConfidence, readConfidence),
+      inferred: true,
+      reason,
+    }, state);
+    const created = edges.get(edgeId(pair.writer, pair.reader, "data-read"));
+    if (created) {
+      for (const resource of resources.slice(1)) {
+        mergeResource(created, resource, state, true);
+      }
+      if (readEdge) {
+        for (const item of readEdge.evidence) {
+          mergeEvidence(created, item, state, true);
+        }
+      }
+      created.reason = reason;
+    }
+  }
+}
+
+function resourceDatastoresCompatible(
+  datastores: Map<string, DatastoreNode>,
+  state: GraphBuildState,
+  resource: string,
+  writer: string,
+  reader: string,
+): boolean {
+  const writeStores = state.writerDatastores.get(`${resource}\0${writer}`) ?? new Set<string>();
+  const readStores = state.readerDatastores.get(`${resource}\0${reader}`) ?? new Set<string>();
+  if (writeStores.size === 0 || readStores.size === 0) {
+    return true;
+  }
+  for (const writeTo of writeStores) {
+    for (const readTo of readStores) {
+      if (datastoresCompatible(datastores, writeTo, readTo)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function datastoresCompatible(
@@ -641,6 +740,7 @@ function inferObjectStoreFlowEdges(
   services: Map<string, ServiceNode>,
   datastores: Map<string, DatastoreNode>,
   edges: Map<string, Edge>,
+  state: GraphBuildState,
 ): void {
   const objectStoreIds = new Set(
     [...datastores.values()]
@@ -659,17 +759,16 @@ function inferObjectStoreFlowEdges(
     if (!services.has(edge.from) || !objectStoreIds.has(edge.to)) {
       continue;
     }
-    const resource = edge.resource ?? resourceFromContract(edge.contract);
-    if (!resource) {
-      continue;
-    }
-    if (edge.kind === "data-write") {
-      pushEdge(writes, resource, edge);
-    } else if (edge.kind === "data-read" && !edge.inferred) {
-      pushEdge(reads, resource, edge);
-    }
-    if (resource.startsWith("config:")) {
-      pushEdge(mentions, resource, edge);
+    const resources = resourcesForEdge(edge, state);
+    for (const resource of resources) {
+      if (edge.kind === "data-write") {
+        pushEdge(writes, resource, edge);
+      } else if (edge.kind === "data-read" && !edge.inferred) {
+        pushEdge(reads, resource, edge);
+      }
+      if (resource.startsWith("config:")) {
+        pushEdge(mentions, resource, edge);
+      }
     }
   }
 
@@ -680,7 +779,7 @@ function inferObjectStoreFlowEdges(
         if (write.from === read.from) {
           continue;
         }
-        emitObjectStoreFlow(edges, write, read, resource, objectStoreReason(resource));
+        emitObjectStoreFlow(edges, write, read, resource, objectStoreReason(resource), state);
       }
     }
   }
@@ -699,12 +798,12 @@ function inferObjectStoreFlowEdges(
       continue;
     }
     for (const to of uniqueServices.slice(1)) {
-      addEdge(edges, from, to, "data-read", `flow:${resource}`, evidence, {
+      addEdge(edges, from, to, "data-read", undefined, evidence, {
         resource,
         confidence: 0.45,
         inferred: true,
         reason: `services share raw-store config ${resource.slice("config:".length)}; producer direction is unknown`,
-      });
+      }, state);
     }
   }
 }
@@ -715,27 +814,26 @@ function emitObjectStoreFlow(
   read: Edge,
   resource: string,
   reason: string,
+  state: GraphBuildState,
 ): void {
   const confidence = Math.min(write.confidence ?? 0.6, read.confidence ?? 0.6);
   const evidence = write.evidence[0] ?? read.evidence[0];
   if (!evidence) {
     return;
   }
-  addEdge(edges, write.from, read.from, "data-read", `flow:${resource}`, evidence, {
+  addEdge(edges, write.from, read.from, "data-read", undefined, evidence, {
     resource,
     confidence,
     inferred: true,
     reason,
-  });
-  const inferred = edges.get(edgeId(write.from, read.from, "data-read", `flow:${resource}`));
+  }, state);
+  const inferred = edges.get(edgeId(write.from, read.from, "data-read"));
   if (!inferred) {
     return;
   }
   inferred.reason = reason;
   for (const item of read.evidence) {
-    if (!inferred.evidence.some((existing) => existing.file === item.file && existing.line === item.line)) {
-      inferred.evidence.push(item);
-    }
+    mergeEvidence(inferred, item, state, true);
   }
 }
 
@@ -760,7 +858,7 @@ function pushEdge(map: Map<string, Edge[]>, key: string, edge: Edge): void {
   map.set(key, list);
 }
 
-function applyOverrides(graph: AtlasGraph, overrides: WorkspaceOverrides | undefined): void {
+function applyOverrides(graph: AtlasGraph, overrides: WorkspaceOverrides | undefined, state: GraphBuildState): void {
   if (!overrides?.edges) {
     return;
   }
@@ -802,25 +900,24 @@ function applyOverrides(graph: AtlasGraph, overrides: WorkspaceOverrides | undef
   for (const relabel of overrides.edges.relabel ?? []) {
     const from = resolve(relabel.from);
     const to = resolve(relabel.to);
-    for (const edge of graph.edges) {
+    const edgeMap = new Map(graph.edges.map((edge) => [edge.id, edge]));
+    for (const edge of [...edgeMap.values()]) {
       if (!from || !to || edge.from !== from || edge.to !== to) {
         continue;
       }
       if (relabel.kind && edge.kind !== relabel.kind) {
         continue;
       }
-      edge.kind = relabel.newKind ?? "manual-override";
-      if (relabel.newFrom) {
-        edge.from = resolve(relabel.newFrom) ?? edge.from;
-      }
-      if (relabel.newTo) {
-        edge.to = resolve(relabel.newTo) ?? edge.to;
-      }
+      const nextKind = relabel.newKind ?? "manual-override";
+      const nextFrom = relabel.newFrom ? (resolve(relabel.newFrom) ?? edge.from) : edge.from;
+      const nextTo = relabel.newTo ? (resolve(relabel.newTo) ?? edge.to) : edge.to;
       if (relabel.resource) {
         edge.resource = relabel.resource;
+        mergeResource(edge, relabel.resource, state, isAggregatedEdgeKind(nextKind));
       }
-      edge.id = edgeId(edge.from, edge.to, edge.kind, edge.contract);
+      retargetEdge(edgeMap, edge, nextFrom, nextTo, nextKind, isAggregatedEdgeKind(nextKind) ? undefined : edge.contract, state);
     }
+    graph.edges = [...edgeMap.values()];
   }
 
   for (const add of overrides.edges.add ?? []) {
@@ -840,9 +937,339 @@ function applyOverrides(graph: AtlasGraph, overrides: WorkspaceOverrides | undef
     addEdge(edgeMap, from, to, add.kind || "manual-override", add.contract, evidence, {
       ...(add.resource ? { resource: add.resource } : {}),
       confidence: add.confidence ?? 1,
-    });
+    }, state);
     graph.edges = [...edgeMap.values()];
   }
+}
+
+function mergeEvidence(edge: Edge, evidence: Evidence, state: GraphBuildState | undefined, aggregated: boolean): void {
+  if (!aggregated) {
+    if (!edge.evidence.some((item) => item.file === evidence.file && item.line === evidence.line)) {
+      edge.evidence.push(evidence);
+    }
+    return;
+  }
+  edge.evidenceCount = (edge.evidenceCount ?? edge.evidence.length) + 1;
+  const key = `${evidence.file}:${evidence.line}`;
+  const keys = evidenceKeySet(state, edge.id);
+  if (keys.has(key)) {
+    return;
+  }
+  keys.add(key);
+  if (edge.evidence.length < MAX_EDGE_EVIDENCE) {
+    edge.evidence.push(evidence);
+  }
+}
+
+function rememberEvidenceKey(state: GraphBuildState | undefined, edgeIdValue: string, evidence: Evidence): void {
+  evidenceKeySet(state, edgeIdValue).add(`${evidence.file}:${evidence.line}`);
+}
+
+function evidenceKeySet(state: GraphBuildState | undefined, edgeIdValue: string): Set<string> {
+  if (!state) {
+    return new Set();
+  }
+  const existing = state.evidenceKeys.get(edgeIdValue);
+  if (existing) {
+    return existing;
+  }
+  const created = new Set<string>();
+  state.evidenceKeys.set(edgeIdValue, created);
+  return created;
+}
+
+function mergeResource(edge: Edge, resource: string, state: GraphBuildState | undefined, aggregated: boolean): void {
+  if (!aggregated) {
+    edge.resource = resource;
+    return;
+  }
+  const resources = resourceSet(state, edge);
+  resources.add(resource);
+  const sorted = [...resources].sort((a, b) => a.localeCompare(b));
+  edge.resourceCount = sorted.length;
+  edge.resources = sorted.slice(0, MAX_EDGE_RESOURCES);
+  const only = sorted[0];
+  if (sorted.length === 1 && only) {
+    edge.resource = only;
+  } else {
+    delete edge.resource;
+  }
+}
+
+function resourceSet(state: GraphBuildState | undefined, edge: Edge): Set<string> {
+  if (state) {
+    const existing = state.resourceSets.get(edge.id);
+    if (existing) {
+      return existing;
+    }
+    const created = new Set<string>(edge.resources ?? (edge.resource ? [edge.resource] : []));
+    state.resourceSets.set(edge.id, created);
+    return created;
+  }
+  return new Set<string>(edge.resources ?? (edge.resource ? [edge.resource] : []));
+}
+
+function resourcesForEdge(edge: Edge, state: GraphBuildState): string[] {
+  const stored = state.resourceSets.get(edge.id);
+  if (stored && stored.size > 0) {
+    return [...stored];
+  }
+  if (edge.resources && edge.resources.length > 0) {
+    return edge.resources;
+  }
+  if (edge.resource) {
+    return [edge.resource];
+  }
+  const fromContract = resourceFromContract(edge.contract);
+  return fromContract ? [fromContract] : [];
+}
+
+function retargetEdge(
+  edges: Map<string, Edge>,
+  edge: Edge,
+  nextFrom: string,
+  nextTo: string,
+  nextKind: Edge["kind"],
+  nextContract: string | undefined,
+  state: GraphBuildState,
+): void {
+  const oldId = edge.id;
+  const nextId = edgeId(nextFrom, nextTo, nextKind, nextContract);
+  edge.from = nextFrom;
+  edge.to = nextTo;
+  edge.kind = nextKind;
+  if (nextContract && !isAggregatedEdgeKind(nextKind)) {
+    edge.contract = nextContract;
+  } else if (isAggregatedEdgeKind(nextKind)) {
+    delete edge.contract;
+  }
+  if (nextId === oldId) {
+    edge.id = nextId;
+    edges.set(nextId, edge);
+    return;
+  }
+  edges.delete(oldId);
+  rekeyState(state, oldId, nextId);
+  const existing = edges.get(nextId);
+  if (existing && existing !== edge) {
+    mergeEdges(existing, edge, state);
+    return;
+  }
+  edge.id = nextId;
+  edges.set(nextId, edge);
+}
+
+function rekeyState(state: GraphBuildState, oldId: string, nextId: string): void {
+  const evidence = state.evidenceKeys.get(oldId);
+  if (evidence) {
+    state.evidenceKeys.delete(oldId);
+    const target = state.evidenceKeys.get(nextId) ?? new Set<string>();
+    for (const key of evidence) {
+      target.add(key);
+    }
+    state.evidenceKeys.set(nextId, target);
+  }
+  const resources = state.resourceSets.get(oldId);
+  if (resources) {
+    state.resourceSets.delete(oldId);
+    const target = state.resourceSets.get(nextId) ?? new Set<string>();
+    for (const resource of resources) {
+      target.add(resource);
+    }
+    state.resourceSets.set(nextId, target);
+  }
+}
+
+function mergeEdges(target: Edge, source: Edge, state: GraphBuildState): void {
+  const aggregated = isAggregatedEdgeKind(target.kind);
+  for (const item of source.evidence) {
+    if (aggregated) {
+      const key = `${item.file}:${item.line}`;
+      const keys = evidenceKeySet(state, target.id);
+      if (!keys.has(key) && target.evidence.length < MAX_EDGE_EVIDENCE) {
+        keys.add(key);
+        target.evidence.push(item);
+      } else {
+        keys.add(key);
+      }
+    } else if (!target.evidence.some((existing) => existing.file === item.file && existing.line === item.line)) {
+      target.evidence.push(item);
+    }
+  }
+  if (aggregated) {
+    target.evidenceCount = (target.evidenceCount ?? 0) + (source.evidenceCount ?? source.evidence.length);
+    for (const resource of resourcesForEdge(source, state)) {
+      mergeResource(target, resource, state, true);
+    }
+  }
+  if (source.confidence !== undefined) {
+    target.confidence = Math.max(target.confidence ?? 0, source.confidence);
+  }
+  if (source.inferred) {
+    target.inferred = true;
+  }
+  if (source.reason && !target.reason) {
+    target.reason = source.reason;
+  }
+}
+
+function indexServiceResource(
+  state: GraphBuildState,
+  access: "read" | "write",
+  resource: string,
+  serviceIdValue: string,
+  datastoreIdValue: string,
+  confidence: number | undefined,
+): void {
+  const normalized = normalizeQualifiedResource(resource);
+  const map = access === "write" ? state.writersByResource : state.readersByResource;
+  const set = map.get(normalized) ?? new Set<string>();
+  set.add(serviceIdValue);
+  map.set(normalized, set);
+  const storeMap = access === "write" ? state.writerDatastores : state.readerDatastores;
+  const storeKey = `${normalized}\0${serviceIdValue}`;
+  const stores = storeMap.get(storeKey) ?? new Set<string>();
+  stores.add(datastoreIdValue);
+  storeMap.set(storeKey, stores);
+  if (confidence !== undefined) {
+    const confMap = access === "write" ? state.serviceWriteConfidence : state.serviceReadConfidence;
+    confMap.set(serviceIdValue, Math.max(confMap.get(serviceIdValue) ?? 0, confidence));
+  }
+}
+
+function isDbtOriginCall(call: RawCall): boolean {
+  return call.targetHint === "dbt" || call.evidence.extractor.startsWith("dbt-");
+}
+
+function isDbtOriginDatastore(node: DatastoreNode, state: GraphBuildState): boolean {
+  return state.dbtOriginDatastores.has(node.id) || node.name === "dbt";
+}
+
+function recordDbtFile(state: GraphBuildState, serviceIdValue: string, file: string): void {
+  const files = state.dbtFilesByService.get(serviceIdValue) ?? new Set<string>();
+  files.add(relativeDbtFile(file));
+  state.dbtFilesByService.set(serviceIdValue, files);
+}
+
+function relativeDbtFile(file: string): string {
+  const parts = file.split("/");
+  const markers = ["models", "macros", "snapshots", "seeds", "analyses", "catalog", "dbt"];
+  const index = parts.findIndex((part) => markers.includes(part));
+  if (index >= 0) {
+    return parts.slice(index).join("/");
+  }
+  return parts[parts.length - 1] ?? file;
+}
+
+function findDuplicateDbtPairs(
+  services: Map<string, ServiceNode>,
+  state: GraphBuildState,
+  warnings: AtlasGraph["warnings"],
+): Set<string> {
+  const skipped = new Set<string>();
+  const serviceIds = [...services.keys()].sort((a, b) => a.localeCompare(b));
+  for (let i = 0; i < serviceIds.length; i += 1) {
+    const left = serviceIds[i];
+    if (!left) {
+      continue;
+    }
+    const leftFiles = state.dbtFilesByService.get(left);
+    if (!leftFiles || leftFiles.size === 0) {
+      continue;
+    }
+    const leftResources = serviceResourceSet(state, left);
+    if (leftResources.size === 0) {
+      continue;
+    }
+    for (let j = i + 1; j < serviceIds.length; j += 1) {
+      const right = serviceIds[j];
+      if (!right) {
+        continue;
+      }
+      const rightFiles = state.dbtFilesByService.get(right);
+      if (!rightFiles || !sameStringSet(leftFiles, rightFiles)) {
+        continue;
+      }
+      const rightResources = serviceResourceSet(state, right);
+      if (!resourceSetsOverlap(leftResources, rightResources)) {
+        continue;
+      }
+      skipped.add(`${left}\0${right}`);
+      skipped.add(`${right}\0${left}`);
+      warnings.push(
+        warning(
+          "duplicate-dbt-project",
+          `Services ${services.get(left)?.name ?? left} and ${services.get(right)?.name ?? right} share an identical dbt project or catalog`,
+        ),
+      );
+    }
+  }
+  return skipped;
+}
+
+function serviceResourceSet(state: GraphBuildState, serviceIdValue: string): Set<string> {
+  const resources = new Set<string>();
+  for (const [resource, writers] of state.writersByResource) {
+    if (writers.has(serviceIdValue)) {
+      resources.add(resource);
+    }
+  }
+  for (const [resource, readers] of state.readersByResource) {
+    if (readers.has(serviceIdValue)) {
+      resources.add(resource);
+    }
+  }
+  return resources;
+}
+
+function sameStringSet(left: Set<string>, right: Set<string>): boolean {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const value of left) {
+    if (!right.has(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resourceSetsOverlap(left: Set<string>, right: Set<string>): boolean {
+  if (left.size === 0 || right.size === 0) {
+    return false;
+  }
+  if (sameStringSet(left, right)) {
+    return true;
+  }
+  let shared = 0;
+  const smaller = left.size <= right.size ? left : right;
+  const larger = left.size <= right.size ? right : left;
+  for (const value of smaller) {
+    if (larger.has(value)) {
+      shared += 1;
+    }
+  }
+  return shared / smaller.size >= 0.9 && shared / larger.size >= 0.9
+    ? true
+    : shared / left.size >= 0.9 || shared / right.size >= 0.9;
+}
+
+function findServiceDatastoreEdge(edges: Map<string, Edge>, serviceIdValue: string, kind: Edge["kind"]): Edge | undefined {
+  return [...edges.values()].find((edge) => edge.from === serviceIdValue && edge.kind === kind && !edge.inferred);
+}
+
+function warnIfGraphTooLarge(graph: AtlasGraph): void {
+  if (graph.edges.length <= GRAPH_EDGE_WARN_THRESHOLD) {
+    return;
+  }
+  const top = [...graph.edges]
+    .sort((a, b) => (b.evidenceCount ?? b.evidence.length) - (a.evidenceCount ?? a.evidence.length) || a.id.localeCompare(b.id))
+    .slice(0, 5)
+    .map((edge) => `${edge.from}->${edge.to}:${edge.kind} (${edge.evidenceCount ?? edge.evidence.length})`)
+    .join(", ");
+  graph.warnings.push(
+    warning("graph-too-large", `Serialized graph has ${graph.edges.length} edges; top pairs by evidenceCount: ${top}`),
+  );
 }
 
 function edgeKindForTarget(target: string): Edge["kind"] {

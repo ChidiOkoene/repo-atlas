@@ -56,7 +56,16 @@ export function endpointId(
   return `endpoint:${slug(service) || "unnamed-service"}:${protocol}:${methodPart}:${pathPart}`;
 }
 
+const AGGREGATED_EDGE_KINDS = new Set(["data-read", "data-write", "db-access"]);
+
+export function isAggregatedEdgeKind(kind: string): boolean {
+  return AGGREGATED_EDGE_KINDS.has(kind);
+}
+
 export function edgeId(from: string, to: string, kind: string, contract?: string): string {
+  if (isAggregatedEdgeKind(kind)) {
+    return `edge:${from}->${to}:${kind}`;
+  }
   const contractPart = contract ? `:${contract}` : "";
   return `edge:${from}->${to}:${kind}${contractPart}`;
 }

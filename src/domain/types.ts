@@ -107,6 +107,9 @@ export interface Edge {
   kind: EdgeKind;
   contract?: string;
   resource?: string;
+  resources?: string[];
+  resourceCount?: number;
+  evidenceCount?: number;
   confidence?: number;
   inferred?: boolean;
   reason?: string;
@@ -250,12 +253,17 @@ export interface WorkspaceOverrides {
   layers?: Record<string, DataLayer>;
 }
 
+export interface DbtWorkspaceConfig {
+  includeGenerated?: boolean;
+}
+
 export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
   aliases?: Record<string, string>;
   testEvidence?: TestEvidenceMode;
   maxFileBytes?: number;
+  dbt?: DbtWorkspaceConfig;
 }
 
 export interface DiscoveredRepo {

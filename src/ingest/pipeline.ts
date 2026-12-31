@@ -109,7 +109,9 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
       const extracted = await extractSourceCalls(workspace, repo.id, repo.absPath, env, config.testEvidence ?? "downweight");
       appendAll(calls, extracted.calls);
       appendAll(warnings, extracted.warnings);
-      const dbt = await extractDbtCalls(workspace, repo.id, repo.absPath);
+      const dbt = await extractDbtCalls(workspace, repo.id, repo.absPath, {
+        includeGenerated: config.dbt?.includeGenerated === true,
+      });
       appendAll(calls, dbt.calls);
       appendAll(warnings, dbt.warnings);
     } catch (error) {

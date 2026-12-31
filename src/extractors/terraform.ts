@@ -118,7 +118,7 @@ export function parseTerraformText(
     }
 
     const body = masked.slice(braceAt + 1, closeAt);
-    const rawName = resourceDisplayName(typeTok.value, nameTok.value, body);
+    const rawName = resourceDisplayName(typeTok.value, nameTok.value, body, file, classified.role);
     const safeName = sanitizeResourceName(rawName, classified.role);
     if (safeName.sanitized) {
       warnings.push(
@@ -246,7 +246,15 @@ function matchRepo(value: string, repos: DiscoveredRepo[]): string | undefined {
   return undefined;
 }
 
-function resourceDisplayName(type: string, tfName: string, body: string): string {
+const GENERIC_DATASTORE_LABELS = new Set(["this", "main", "default", "primary", "self"]);
+
+function resourceDisplayName(
+  type: string,
+  tfName: string,
+  body: string,
+  file: string,
+  role: "datastore" | "queue" | "service",
+): string {
   const named =
     readAttr(body, "name") ??
     readAttr(body, "bucket") ??
@@ -256,7 +264,23 @@ function resourceDisplayName(type: string, tfName: string, body: string): string
     readAttr(body, "cluster_id") ??
     readAttr(body, "cluster_name") ??
     readTag(body, "Name");
-  return named && named.length > 0 ? named : `${type}-${tfName}`;
+  if (named && named.length > 0) {
+    return named;
+  }
+  if (role === "datastore" && GENERIC_DATASTORE_LABELS.has(tfName.toLowerCase())) {
+    const fromAttr = readAttr(body, "dataset_id") ?? readAttr(body, "name") ?? readAttr(body, "instance");
+    if (fromAttr && fromAttr.length > 0 && !fromAttr.includes("${") && !fromAttr.includes("var.")) {
+      return fromAttr;
+    }
+    const moduleDirName = path.basename(path.dirname(file)) || "module";
+    return `${type}-${moduleDirName}`;
+  }
+  const fallback = `${type}-${tfName}`;
+  if (fallback.endsWith("-this")) {
+    const moduleDirName = path.basename(path.dirname(file)) || "module";
+    return `${type}-${moduleDirName}`;
+  }
+  return fallback;
 }
 
 function sanitizeResourceName(

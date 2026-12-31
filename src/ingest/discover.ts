@@ -96,6 +96,12 @@ export async function readWorkspaceConfig(
   if (typeof rec.maxFileBytes === "number" && Number.isFinite(rec.maxFileBytes) && rec.maxFileBytes > 0) {
     config.maxFileBytes = rec.maxFileBytes;
   }
+  const dbt = asRecord(rec.dbt);
+  if (dbt && typeof dbt.includeGenerated === "boolean") {
+    config.dbt = { includeGenerated: dbt.includeGenerated };
+  } else if (rec.dbt !== undefined && !dbt) {
+    warnings.push(warning("config-parse", "atlas.config.json dbt must be an object", "atlas.config.json"));
+  }
   return config;
 }
 

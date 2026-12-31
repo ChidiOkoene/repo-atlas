@@ -93,6 +93,37 @@ export const EXPLORER_JS = `
     return protocol || "";
   }
 
+  function formatCount(value) {
+    return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function edgeResourceSummary(edge) {
+    var count = edge.resourceCount || (edge.resources && edge.resources.length) || (edge.resource ? 1 : 0);
+    if (!count) return "";
+    var shown = (edge.resources && edge.resources.length) || edge.resourcesShown || (edge.resource ? 1 : 0);
+    var verb = edge.kind === "data-write" ? "writes" : "reads";
+    if (count > shown && shown > 0) return verb + " " + formatCount(count) + " tables, showing " + shown;
+    return verb + " " + formatCount(count) + (count === 1 ? " table" : " tables");
+  }
+
+  function edgeEvidenceSummary(edge) {
+    var shown = (edge.evidence || []).map(function (item) { return item.file + ":" + item.line; }).join(", ");
+    var count = edge.evidenceCount || (edge.evidence || []).length;
+    if (count > (edge.evidence || []).length) {
+      return (shown || "—") + " (" + formatCount(count) + " evidence items, showing " + (edge.evidence || []).length + ")";
+    }
+    return shown;
+  }
+
+  function edgeTooltip(edge) {
+    var parts = [edge.kind || edge.protocol || "edge"];
+    var resources = edgeResourceSummary(edge);
+    if (resources) parts.push(resources);
+    var evidenceCount = edge.evidenceCount || 0;
+    if (evidenceCount) parts.push(formatCount(evidenceCount) + " evidence items");
+    return parts.join(" · ");
+  }
+
   function formatEndpoint(endpoint) {
     if (endpoint.protocol === "grpc") return "gRPC " + (endpoint.path || endpoint.operationId || endpoint.id);
     if (endpoint.protocol === "graphql") {
@@ -173,12 +204,15 @@ export const EXPLORER_JS = `
       var key = edge.from + "|" + edge.to;
       var protocol = protocolOf(edge);
       if (!map[key]) {
-        map[key] = { from: edge.from, to: edge.to, kind: edge.kind, protocol: protocol, protocols: [protocol], count: 0 };
+        map[key] = { from: edge.from, to: edge.to, kind: edge.kind, protocol: protocol, protocols: [protocol], count: 0, resourceCount: 0, evidenceCount: 0, resourcesShown: 0 };
         order.push(key);
       } else if (map[key].protocols.indexOf(protocol) === -1) {
         map[key].protocols.push(protocol);
       }
       map[key].count += 1;
+      map[key].resourceCount += edge.resourceCount || (edge.resource ? 1 : 0);
+      map[key].evidenceCount += edge.evidenceCount || ((edge.evidence || []).length);
+      map[key].resourcesShown += (edge.resources && edge.resources.length) || (edge.resource ? 1 : 0);
     });
     return order.map(function (key) { return map[key]; });
   }
@@ -435,6 +469,9 @@ export const EXPLORER_JS = `
         "marker-end": "url(#arrow)",
         opacity: marks.selected && !active ? "0.25" : "0.9"
       });
+      var title = svgEl("title");
+      title.textContent = edgeTooltip(edge);
+      path.appendChild(title);
       root.appendChild(path);
       if (marks.selected && (edge.from === marks.selected || edge.to === marks.selected)) {
         var label = svgEl("text", {
@@ -533,6 +570,21 @@ export const EXPLORER_JS = `
       pane.appendChild(evidence);
       return;
     }
+
+    var dataEdges = el("section");
+    dataEdges.appendChild(el("h2", { text: "Data edges" }));
+    appendList(
+      dataEdges,
+      (graph.edges || []).filter(function (edge) {
+        return (edge.from === selected.id || edge.to === selected.id) && (edge.kind === "data-read" || edge.kind === "data-write" || edge.kind === "db-access");
+      }).map(function (edge) {
+        var summary = edgeResourceSummary(edge);
+        var evidence = edge.evidenceCount ? formatCount(edge.evidenceCount) + " evidence items" : "";
+        return (nodeById[edge.from] ? nodeById[edge.from].name : edge.from) + " → " + (nodeById[edge.to] ? nodeById[edge.to].name : edge.to) + " (" + edge.kind + (summary ? ", " + summary : "") + (evidence ? ", " + evidence : "") + ")";
+      }),
+      "None extracted"
+    );
+    pane.appendChild(dataEdges);
 
     var blast = blastRadius(selected.id);
     var contracts = el("section");
@@ -666,8 +718,8 @@ export const EXPLORER_JS = `
         service: (nodeById[edge.from] ? nodeById[edge.from].name : edge.from) + " → " + (nodeById[edge.to] ? nodeById[edge.to].name : edge.to),
         direction: edge.kind,
         protocol: protocolOf(edge),
-        contract: edge.contract || protocolLabel(protocolOf(edge)),
-        evidence: (edge.evidence || []).map(function (item) { return item.file + ":" + item.line; }).join(", ")
+        contract: edge.contract || edgeResourceSummary(edge) || protocolLabel(protocolOf(edge)),
+        evidence: edgeEvidenceSummary(edge)
       });
     });
     return rows;
@@ -843,9 +895,10 @@ export const EXPLORER_JS = `
     }
     var banner = document.getElementById("size-banner");
     if (banner) {
-      if (oversized) {
+      var tooLarge = (graph.warnings || []).filter(function (item) { return item.code === "graph-too-large"; })[0];
+      if (oversized || tooLarge) {
         banner.hidden = false;
-        setText(banner, "Large graph detected (" + nodes.length + " nodes, " + (graph.edges || []).length + " edges). The explorer caps the canvas at " + NODE_CAP + " nodes / " + EDGE_CAP + " edges. Use search and filters to focus.");
+        setText(banner, tooLarge ? tooLarge.message : "Large graph detected (" + nodes.length + " nodes, " + (graph.edges || []).length + " edges). The explorer caps the canvas at " + NODE_CAP + " nodes / " + EDGE_CAP + " edges. Use search and filters to focus.");
       } else {
         banner.hidden = true;
       }
