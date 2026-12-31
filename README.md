@@ -196,7 +196,7 @@ Datastore kinds come from an open detector registry. Built-in detectors currentl
 
 When a service writes a named resource that another service reads, RepoAtlas infers a data-flow edge and records confidence, a reason, and file/line evidence. The same inference applies when two services write and read the same GCS/S3 bucket or prefix, or share raw-store config names. Graphs render top to bottom: ingestion, processing (including ML and RAG services), storage, then serving.
 
-Manual overrides live in workspace `repo-atlas.yaml`. See [docs/OVERRIDES.md](docs/OVERRIDES.md).
+Manual overrides and hostname aliases live in workspace `repo-atlas.yaml`. See [docs/OVERRIDES.md](docs/OVERRIDES.md).
 
 ## Examples and docs
 

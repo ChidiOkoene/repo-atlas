@@ -253,7 +253,7 @@ export interface WorkspaceOverrides {
 export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
-  testEvidence?: TestEvidenceMode;
+  aliases?: Record<string, string>;
   maxFileBytes?: number;
 }
 
@@ -304,5 +304,6 @@ export interface IngestInventory {
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
   overrides?: WorkspaceOverrides;
+  aliases?: Record<string, string>;
   warnings: IngestWarning[];
 }

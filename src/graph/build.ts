@@ -52,6 +52,23 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     registerAliases(aliasToNode, allocated.id, [repo.id, repo.name, slug(repo.name), allocated.folder]);
   }
 
+  for (const [host, serviceName] of Object.entries(inventory.aliases ?? {})) {
+    const target =
+      repoIdToNode.get(serviceName) ??
+      [...services.values()].find(
+        (service) =>
+          service.id === serviceName ||
+          service.name === serviceName ||
+          service.folderName === serviceName ||
+          service.id === `service:${serviceName}`,
+      )?.id;
+    if (target) {
+      registerAliases(aliasToNode, target, [host], slug, false);
+    } else {
+      warnings.push(warning("alias-unresolved", `Could not resolve service alias ${host} -> ${serviceName}`));
+    }
+  }
+
   for (const hint of inventory.infraHints) {
     switch (hint.role) {
       case "datastore": {

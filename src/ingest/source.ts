@@ -70,6 +70,7 @@ export async function extractSourceCalls(
   const calls: RawCall[] = [];
   const warnings: IngestWarning[] = [];
   const prismaProvider = await findPrismaProvider(repoAbsPath);
+  const sourceFiles: Array<{ rel: string; text: string }> = [];
 
   for (const file of files) {
     const ext = path.extname(file).toLowerCase();
@@ -88,19 +89,25 @@ export async function extractSourceCalls(
         warnings.push(warning("binary-skip", "Skipped binary source file", rel));
         continue;
       }
-      const units = ext === ".ipynb" ? notebookCodeUnits(raw, rel, warnings) : [{ text: raw, lineOffset: 0 }];
-      for (const unit of units) {
-        const lines = new LineIndex(unit.text);
-        const fileCalls: RawCall[] = [];
-        appendAll(fileCalls, extractHttpCalls(serviceId, rel, unit.text, env, lines));
-        appendAll(fileCalls, extractQueueCalls(serviceId, rel, unit.text, lines));
-        const dbCalls = extractDbCalls(serviceId, rel, unit.text, env, lines, prismaProvider);
-        appendAll(fileCalls, dbCalls);
-        appendAll(fileCalls, tagDatastoreAccess(serviceId, rel, unit.text, lines, dbCalls));
-        appendAll(fileCalls, extractObjectStoreCalls(serviceId, rel, unit.text, lines));
-        appendAll(fileCalls, extractEnvUrlCalls(serviceId, rel, unit.text, env, lines));
-        appendAll(calls, applyTestEvidence(fileCalls, rel, testEvidence, unit.lineOffset));
-      }
+      sourceFiles.push({ rel, text });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(warning("source-read", `Could not read source file: ${message}`, rel));
+    }
+  }
+
+  const resolvedEnv = { ...collectEnvDefaults(sourceFiles.map((item) => item.text).join("\n")), ...env };
+
+  for (const { rel, text } of sourceFiles) {
+    try {
+      const lines = new LineIndex(text);
+      appendAll(calls, extractHttpCalls(serviceId, rel, text, resolvedEnv, lines));
+      appendAll(calls, extractQueueCalls(serviceId, rel, text, lines));
+      const dbCalls = extractDbCalls(serviceId, rel, text, resolvedEnv, lines, prismaProvider);
+      appendAll(calls, dbCalls);
+      appendAll(calls, tagDatastoreAccess(serviceId, rel, text, lines, dbCalls));
+      appendAll(calls, extractObjectStoreCalls(serviceId, rel, text, lines));
+      appendAll(calls, extractEnvUrlCalls(serviceId, rel, text, resolvedEnv, lines));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("source-read", `Could not read source file: ${message}`, rel));
@@ -110,69 +117,27 @@ export async function extractSourceCalls(
   return { calls: dedupeCalls(calls), warnings };
 }
 
-function notebookCodeUnits(
-  raw: string,
-  rel: string,
-  warnings: IngestWarning[],
-): Array<{ text: string; lineOffset: number }> {
-  try {
-    const parsed = JSON.parse(raw) as { cells?: Array<{ cell_type?: string; source?: string[] | string }> };
-    const cells = Array.isArray(parsed.cells) ? parsed.cells : [];
-    const units: Array<{ text: string; lineOffset: number }> = [];
-    for (const cell of cells) {
-      if (cell.cell_type !== "code") {
-        continue;
+function collectEnvDefaults(text: string): Record<string, string> {
+  const defaults: Record<string, string> = {};
+  const patterns = [
+    /os\.getenv\(\s*["']([A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']/g,
+    /os\.environ\.get\(\s*["']([A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']/g,
+    /process\.env\.([A-Z0-9_]+)\s*(?:\?\?|\|\|)\s*["']([^"']+)["']/g,
+    /process\.env\[\s*["']([A-Z0-9_]+)["']\s*\]\s*(?:\?\?|\|\|)\s*["']([^"']+)["']/g,
+    /import\.meta\.env\.([A-Z0-9_]+)\s*(?:\?\?|\|\|)\s*["']([^"']+)["']/g,
+  ];
+  for (const pattern of patterns) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const name = match[1];
+      const value = match[2];
+      if (name && value && defaults[name] === undefined) {
+        defaults[name] = value;
       }
-      const source = Array.isArray(cell.source) ? cell.source.join("") : (cell.source ?? "");
-      if (!source.trim()) {
-        continue;
-      }
-      const firstLine = source.split(/\r?\n/).find((line) => line.trim().length > 0) ?? source;
-      const index = raw.indexOf(JSON.stringify(firstLine).slice(1, -1));
-      const lineOffset = index >= 0 ? raw.slice(0, index).split(/\r?\n/).length - 1 : 0;
-      units.push({ text: source, lineOffset });
     }
-    return units;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    warnings.push(warning("notebook-parse", `Could not parse notebook: ${message}`, rel));
-    return [];
   }
-}
-
-function applyTestEvidence(
-  calls: RawCall[],
-  rel: string,
-  mode: TestEvidenceMode,
-  lineOffset: number,
-): RawCall[] {
-  const testFile = isTestFile(rel);
-  if (testFile && mode === "exclude") {
-    return [];
-  }
-  return calls.map((call) => {
-    const next: RawCall = {
-      ...call,
-      evidence: {
-        ...call.evidence,
-        line: call.evidence.line + lineOffset,
-      },
-    };
-    if (testFile && mode === "downweight") {
-      next.confidence = Math.min(call.confidence ?? 0.6, 0.35);
-    }
-    return next;
-  });
-}
-
-function isTestFile(rel: string): boolean {
-  const posix = rel.split(path.sep).join("/");
-  return (
-    /(^|\/)(tests?|__tests__|spec)\//.test(posix) ||
-    /\.(?:test|spec)\.[^.]+$/.test(posix) ||
-    /(^|\/)test_[^/]+\.py$/.test(posix) ||
-    /_test\.go$/.test(posix)
-  );
+  return defaults;
 }
 
 function extractHttpCalls(
@@ -240,15 +205,18 @@ function extractEnvUrlCalls(
   const calls: RawCall[] = [];
   const patterns = [
     /process\.env\.([A-Z0-9_]+)/g,
+    /process\.env\[\s*["']([A-Z0-9_]+)["']\s*\]/g,
     /os\.environ(?:\.get)?\(\s*["']([A-Z0-9_]+)["']/g,
     /os\.environ\[\s*["']([A-Z0-9_]+)["']\s*\]/g,
+    /os\.getenv\(\s*["']([A-Z0-9_]+)["']/g,
+    /import\.meta\.env\.([A-Z0-9_]+)/g,
   ];
   for (const pattern of patterns) {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(text)) !== null) {
       const envName = match[1];
-      if (!envName || !/(URL|HOST|ENDPOINT|BASE)/.test(envName)) {
+      if (!envName || !isHttpEnvName(envName)) {
         continue;
       }
       const value = env[envName];
@@ -256,7 +224,7 @@ function extractEnvUrlCalls(
         continue;
       }
       const host = hostFromUrl(value);
-      if (!host) {
+      if (!host || !looksLikeHttpDestination(envName, value, host)) {
         continue;
       }
       const line = lines.lineAt(match.index);
@@ -390,6 +358,17 @@ function resolveTarget(
   }
 
   return pathName && pathName !== "/" ? { host, path: pathName } : { host };
+}
+
+function isHttpEnvName(envName: string): boolean {
+  return /(URL|HOST|ENDPOINT|BASE)/.test(envName) || /^(NEXT_PUBLIC_|EXPO_PUBLIC_)/.test(envName);
+}
+
+function looksLikeHttpDestination(envName: string, value: string, host: string): boolean {
+  if (/(URL|HOST|ENDPOINT|BASE)/.test(envName)) {
+    return true;
+  }
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) || host.includes(".");
 }
 
 function datastoreHintFromUrl(value: string): string | undefined {

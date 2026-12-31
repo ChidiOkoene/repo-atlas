@@ -1,6 +1,6 @@
 # Workspace overrides
 
-RepoAtlas reads optional manual overrides from `repo-atlas.yaml`, `repo-atlas.yml`, or `repo-atlas.json` in the ingest workspace root. The same `overrides` object is allowed on a sync manifest; `sync` ignores it, and `ingest` applies it.
+RepoAtlas reads optional manual overrides and hostname aliases from `repo-atlas.yaml`, `repo-atlas.yml`, or `repo-atlas.json` in the ingest workspace root. The same `overrides` and `aliases` objects are allowed on a sync manifest; `sync` ignores them, and `ingest` applies them.
 
 Overrides never invent evidence from private source. Each added edge is recorded with extractor `manual-override` and file `repo-atlas.yaml`.
 
@@ -39,8 +39,19 @@ overrides:
 
 Layer values must be one of `ingestion`, `storage`, `processing`, or `serving`.
 
+## Hostname aliases
+
+```yaml
+aliases:
+  api.harbor.test: orders
+  orders.prod.example: orders
+```
+
+Each key is a hostname or domain. The value is a discovered service name or id. Ingest registers the hostname so `fetch("https://api.harbor.test/...")` and public `EXPO_PUBLIC_*` / `NEXT_PUBLIC_*` defaults resolve to that service instead of an external node.
+
 ## What overrides do not do
 
 - They do not change extractor heuristics for files that were never scanned.
 - They do not create nodes. `from` and `to` must already resolve to a discovered service, datastore, or queue.
 - Invalid entries are skipped with an `overrides-parse` or `override-unresolved` warning.
+- Hostname aliases do not create services. An alias whose target is missing produces an `alias-unresolved` warning.
