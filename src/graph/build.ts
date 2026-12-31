@@ -24,6 +24,7 @@ import {
   topicSlug,
 } from "../domain/ids.js";
 import { warning } from "../domain/warnings.js";
+import { isGenericResourceName, normalizeQualifiedResource } from "../ingest/resources.js";
 import { layerForDatastoreKind } from "../registry/datastores.js";
 import { classifyDatastoreName, classifyQueueName, hostnameAliases } from "../util/classify.js";
 import { assignGraphLayers } from "./layers.js";
@@ -78,6 +79,23 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     services.set(allocated.id, node);
     repoIdToNode.set(repo.id, allocated.id);
     registerAliases(aliasToNode, allocated.id, [repo.id, repo.name, slug(repo.name), allocated.folder]);
+  }
+
+  for (const [host, serviceName] of Object.entries(inventory.aliases ?? {})) {
+    const target =
+      repoIdToNode.get(serviceName) ??
+      [...services.values()].find(
+        (service) =>
+          service.id === serviceName ||
+          service.name === serviceName ||
+          service.folderName === serviceName ||
+          service.id === `service:${serviceName}`,
+      )?.id;
+    if (target) {
+      registerAliases(aliasToNode, target, [host], slug, false);
+    } else {
+      warnings.push(warning("alias-unresolved", `Could not resolve service alias ${host} -> ${serviceName}`));
+    }
   }
 
   for (const hint of inventory.infraHints) {
@@ -197,9 +215,9 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     );
   }
 
-  linkGenericDatastores(datastores, edges, warnings, state);
-  inferDataFlowEdges(services, edges, warnings, state);
-  inferObjectStoreFlowEdges(services, datastores, edges, state);
+  linkGenericDatastores(datastores, edges, warnings);
+  inferDataFlowEdges(services, datastores, edges);
+  inferObjectStoreFlowEdges(services, datastores, edges);
 
   const graph: AtlasGraph = {
     version: "1",
@@ -290,6 +308,9 @@ function serviceFromRepo(
   }
   if (repo.pythonInstall) {
     node.pythonInstall = repo.pythonInstall;
+  }
+  if (repo.mobile) {
+    node.layer = "serving";
   }
   return node;
 }
@@ -453,13 +474,16 @@ function resolveDatastoreHint(
   if (direct?.startsWith("datastore:")) {
     return direct;
   }
-  if (hint === "DATABASE_URL" || hint === "prisma") {
+  if (hint === "DATABASE_URL") {
     const concrete = [...datastores.values()].filter((node) => node.datastoreKind !== "unknown" && node.datastoreKind !== "redis");
     if (concrete.length === 1) {
       return concrete[0]?.id;
     }
     const postgres = [...datastores.values()].find((node) => node.datastoreKind === "postgres");
     return postgres?.id;
+  }
+  if (hint === "prisma" || hint === "dbt") {
+    return undefined;
   }
   if (hint === "REDIS_URL") {
     return [...datastores.values()].find((node) => node.datastoreKind === "redis")?.id;
@@ -469,6 +493,15 @@ function resolveDatastoreHint(
   }
   if (hint === "bigquery" || hint.startsWith("BIGQUERY_")) {
     return [...datastores.values()].find((node) => node.datastoreKind === "bigquery")?.id;
+  }
+  if (hint === "mysql" || hint.startsWith("MYSQL_")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "mysql")?.id;
+  }
+  if (hint === "postgres" || hint.startsWith("POSTGRES")) {
+    return [...datastores.values()].find((node) => node.datastoreKind === "postgres")?.id;
+  }
+  if (hint === "sqlite") {
+    return [...datastores.values()].find((node) => node.datastoreKind === "sqlite")?.id;
   }
   if (hint === "gcs" || hint.startsWith("GCS_") || hint === "GOOGLE_CLOUD_STORAGE") {
     return [...datastores.values()].find((node) => node.datastoreKind === "gcs")?.id;
@@ -493,11 +526,11 @@ function linkGenericDatastores(
 ): void {
   const generic = [...datastores.values()].filter(
     (node) =>
-      (node.name === "DATABASE_URL" || node.name === "prisma" || node.datastoreKind === "unknown") &&
-      !isDbtOriginDatastore(node, state),
+      node.name === "DATABASE_URL" ||
+      (node.datastoreKind === "unknown" && node.name !== "prisma" && node.name !== "dbt"),
   );
   const concrete = [...datastores.values()].filter(
-    (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma",
+    (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma" && node.name !== "dbt",
   );
   if (generic.length === 0 || concrete.length === 0) {
     return;
@@ -578,14 +611,18 @@ function addEdge(
 
 function inferDataFlowEdges(
   services: Map<string, ServiceNode>,
+  datastores: Map<string, DatastoreNode>,
   edges: Map<string, Edge>,
-  warnings: AtlasGraph["warnings"],
-  state: GraphBuildState,
 ): void {
-  const shared = new Map<string, { writer: string; reader: string; resources: Set<string> }>();
-  for (const [resource, writers] of state.writersByResource) {
-    const readers = state.readersByResource.get(resource);
-    if (!readers) {
+  const writes = new Map<string, Edge[]>();
+  const reads = new Map<string, Edge[]>();
+  for (const edge of edges.values()) {
+    const rawResource = edge.resource ?? resourceFromAccessContract(edge.contract);
+    if (!rawResource || !services.has(edge.from) || edge.inferred) {
+      continue;
+    }
+    const resource = normalizeQualifiedResource(rawResource);
+    if (isGenericResourceName(resource)) {
       continue;
     }
     for (const writer of writers) {
@@ -604,36 +641,35 @@ function inferDataFlowEdges(
     }
   }
 
-  const duplicatePairs = findDuplicateDbtPairs(services, state, warnings);
-
-  for (const pair of [...shared.values()].sort((a, b) => `${a.writer}->${a.reader}`.localeCompare(`${b.writer}->${b.reader}`))) {
-    if (duplicatePairs.has(`${pair.writer}\0${pair.reader}`) || duplicatePairs.has(`${pair.reader}\0${pair.writer}`)) {
-      continue;
-    }
-    const writeEdge = findServiceDatastoreEdge(edges, pair.writer, "data-write");
-    const readEdge = findServiceDatastoreEdge(edges, pair.reader, "data-read");
-    const evidence = writeEdge?.evidence[0] ?? readEdge?.evidence[0];
-    if (!evidence) {
-      continue;
-    }
-    const writeConfidence = state.serviceWriteConfidence.get(pair.writer) ?? writeEdge?.confidence ?? 0.6;
-    const readConfidence = state.serviceReadConfidence.get(pair.reader) ?? readEdge?.confidence ?? 0.6;
-    const resources = [...pair.resources].sort((a, b) => a.localeCompare(b));
-    const firstResource = resources[0];
-    const reason =
-      resources.length === 1
-        ? `writer and reader share resource ${firstResource}`
-        : `writer and reader share ${resources.length} resources`;
-    addEdge(edges, pair.writer, pair.reader, "data-read", undefined, evidence, {
-      ...(firstResource ? { resource: firstResource } : {}),
-      confidence: Math.min(writeConfidence, readConfidence),
-      inferred: true,
-      reason,
-    }, state);
-    const created = edges.get(edgeId(pair.writer, pair.reader, "data-read"));
-    if (created) {
-      for (const resource of resources.slice(1)) {
-        mergeResource(created, resource, state, true);
+  for (const [resource, writeEdges] of writes) {
+    const readEdges = reads.get(resource) ?? [];
+    for (const write of writeEdges) {
+      for (const read of readEdges) {
+        if (write.from === read.from) {
+          continue;
+        }
+        if (!datastoresCompatible(datastores, write.to, read.to)) {
+          continue;
+        }
+        const confidence = Math.min(write.confidence ?? 0.6, read.confidence ?? 0.6);
+        const evidence = write.evidence[0] ?? read.evidence[0];
+        if (!evidence) {
+          continue;
+        }
+        addEdge(edges, write.from, read.from, "data-read", `flow:${resource}`, evidence, {
+          resource,
+          confidence,
+          inferred: true,
+          reason: `writer and reader share resource ${resource}`,
+        });
+        const inferred = edges.get(edgeId(write.from, read.from, "data-read", `flow:${resource}`));
+        if (inferred) {
+          for (const item of read.evidence) {
+            if (!inferred.evidence.some((existing) => existing.file === item.file && existing.line === item.line)) {
+              inferred.evidence.push(item);
+            }
+          }
+        }
       }
     }
     const inferred = edges.get(edgeId(pair.writer, pair.reader, "data-read"));
@@ -644,6 +680,30 @@ function inferDataFlowEdges(
       inferred.reason = reason;
     }
   }
+}
+
+function datastoresCompatible(
+  datastores: Map<string, DatastoreNode>,
+  writeTo: string,
+  readTo: string,
+): boolean {
+  if (writeTo === readTo) {
+    return true;
+  }
+  const writeStore = datastores.get(writeTo);
+  const readStore = datastores.get(readTo);
+  if (!writeStore || !readStore) {
+    return false;
+  }
+  return writeStore.datastoreKind !== "unknown" && writeStore.datastoreKind === readStore.datastoreKind;
+}
+
+function resourceFromAccessContract(contract: string | undefined): string | undefined {
+  if (!contract) {
+    return undefined;
+  }
+  const match = contract.match(/^(?:read|write):(.+)$/);
+  return match?.[1];
 }
 
 function inferObjectStoreFlowEdges(

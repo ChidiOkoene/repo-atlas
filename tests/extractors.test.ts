@@ -8,7 +8,7 @@ import { extractTerraform, parseTerraformText } from "../src/extractors/terrafor
 import { maskComments } from "../src/extractors/text.js";
 import { buildGraph } from "../src/graph/build.js";
 import { ingestWorkspace } from "../src/ingest/pipeline.js";
-import { MAX_EXTRACT_BYTES } from "../src/util/fs.js";
+import { clearWalkCache, MAX_EXTRACT_BYTES } from "../src/util/fs.js";
 import { writeVault } from "../src/vault/render.js";
 import { repoRoot } from "./helpers.js";
 
@@ -379,11 +379,13 @@ describe("Cedar Relay ingest", () => {
     expect(graph.edges.some((edge) => edge.kind === "grpc")).toBe(false);
 
     await writeFile(path.join(workspace, "catalog", "huge.graphql"), Buffer.alloc(MAX_EXTRACT_BYTES + 1, 0x62));
+    clearWalkCache();
     const graphql = await extractGraphqlContracts(workspace, "catalog", path.join(workspace, "catalog"));
     expect(graphql.warnings.some((item) => item.code === "file-too-large")).toBe(true);
 
     await mkdir(path.join(workspace, "infra"), { recursive: true });
     await writeFile(path.join(workspace, "infra", "huge.tf"), Buffer.alloc(MAX_EXTRACT_BYTES + 1, 0x63));
+    clearWalkCache();
     const terraform = await extractTerraform(workspace, inventory.repos);
     expect(terraform.warnings.some((item) => item.code === "file-too-large")).toBe(true);
   });

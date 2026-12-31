@@ -74,11 +74,26 @@ export function languageFromManifest(fileName: string): Language {
       return "java";
     case "Cargo.toml":
       return "rust";
+    case "pubspec.yaml":
+      return "dart";
+    case "app.json":
+    case "app.config.js":
+    case "app.config.ts":
+      return "javascript";
     case "Dockerfile":
     case "dbt_project.yml":
     case "dbt_project.yaml":
+    case "Podfile":
+    case "settings.gradle":
+    case "AndroidManifest.xml":
       return "unknown";
     default:
+      if (/^requirements-.+\.txt$/i.test(fileName)) {
+        return "python";
+      }
+      if (/^Dockerfile\..+/i.test(fileName)) {
+        return "unknown";
+      }
       return "unknown";
   }
 }

@@ -29,7 +29,9 @@ export type BuiltinEdgeKind =
 /** Open edge kind. Built-in kinds stay stable; third parties may register more. */
 export type EdgeKind = BuiltinEdgeKind | (string & {});
 
-export type Language = "typescript" | "javascript" | "python" | "go" | "java" | "rust" | "unknown";
+export type Language = "typescript" | "javascript" | "python" | "go" | "java" | "rust" | "dart" | "unknown";
+
+export type TestEvidenceMode = "exclude" | "downweight" | "include";
 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
@@ -258,7 +260,9 @@ export interface DbtWorkspaceConfig {
 export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
-  dbt?: DbtWorkspaceConfig;
+  aliases?: Record<string, string>;
+  testEvidence?: TestEvidenceMode;
+  maxFileBytes?: number;
 }
 
 export interface DiscoveredRepo {
@@ -270,6 +274,7 @@ export interface DiscoveredRepo {
   packageManager?: PackageManager;
   scripts?: Record<string, string>;
   pythonInstall?: PythonInstall;
+  mobile?: boolean;
 }
 
 export interface InfraNodeHint {
@@ -307,5 +312,6 @@ export interface IngestInventory {
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
   overrides?: WorkspaceOverrides;
+  aliases?: Record<string, string>;
   warnings: IngestWarning[];
 }
