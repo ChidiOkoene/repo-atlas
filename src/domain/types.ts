@@ -254,6 +254,7 @@ export interface WorkspaceConfig {
   firm?: string;
   overrides?: WorkspaceOverrides;
   aliases?: Record<string, string>;
+  testEvidence?: TestEvidenceMode;
   maxFileBytes?: number;
 }
 
