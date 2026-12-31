@@ -162,7 +162,7 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 9. **Scan source** (`.ts`, `.js`, `.py`, `.go`, …) for:
    - HTTP clients (`fetch`, `axios`, `httpx`, `requests`)
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
-   - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, …) resolved through Compose/K8s env
+   - env URL usage (`ORDERS_URL`, `PAYMENTS_URL`, `NEXT_PUBLIC_*`, `EXPO_PUBLIC_*`, `import.meta.env.*`, …) resolved through Compose/K8s env and source defaults such as `os.getenv("X", "https://...")`
    - queue publish/subscribe topic literals
    - datastore URLs, env-var patterns, and client constructors from the open detector registry (including Qdrant, BigQuery, GCS, S3, and object-store)
 10. **Tag datastore reads and writes** when a table, collection, bucket, topic, or dataset name can be resolved, with file and line evidence. Each operation is bound to a datastore detected in that same file. Prisma uses the `schema.prisma` provider rather than a Postgres default. Object-store writes and reads use bucket or prefix resources, or shared raw-store config names.
@@ -179,7 +179,7 @@ Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.
 
 1. Create a service node per discovered repo.
 2. Overlay infra hints. Image classification can re-label a Compose service such as `postgres` as a datastore.
-3. Register hostname aliases (`orders`, `orders.default.svc`, package names).
+3. Register hostname aliases (`orders`, `orders.default.svc`, package names, and `repo-atlas.yaml` `aliases` hostnames).
 4. Convert `depends_on` and env host references into edges.
 5. Convert source calls into typed edges, creating topic or external nodes when needed.
 6. Infer a data edge from service A to service B when A writes a resource that B reads, the names match after qualification (`project.dataset.table` → `dataset.table`), the name is not a short or generic token, and both sides resolve to the same or compatible datastore. Also infer producer-to-consumer edges for shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, `resource`, and combined evidence.
