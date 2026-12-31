@@ -68,6 +68,7 @@ export async function extractSourceCalls(
   const calls: RawCall[] = [];
   const warnings: IngestWarning[] = [];
   const prismaProvider = await findPrismaProvider(repoAbsPath);
+  const sourceFiles: Array<{ rel: string; text: string }> = [];
 
   for (const file of files) {
     const ext = path.extname(file).toLowerCase();
@@ -100,7 +101,7 @@ export async function extractSourceCalls(
       const lines = new LineIndex(text);
       appendAll(calls, extractHttpCalls(serviceId, rel, text, resolvedEnv, lines));
       appendAll(calls, extractQueueCalls(serviceId, rel, text, lines));
-      const dbCalls = extractDbCalls(serviceId, rel, text, env, lines, prismaProvider);
+      const dbCalls = extractDbCalls(serviceId, rel, text, resolvedEnv, lines, prismaProvider);
       appendAll(calls, dbCalls);
       appendAll(calls, tagDatastoreAccess(serviceId, rel, text, lines, dbCalls));
       appendAll(calls, extractObjectStoreCalls(serviceId, rel, text, lines));
@@ -355,6 +356,17 @@ function resolveTarget(
   }
 
   return pathName && pathName !== "/" ? { host, path: pathName } : { host };
+}
+
+function isHttpEnvName(envName: string): boolean {
+  return /(URL|HOST|ENDPOINT|BASE)/.test(envName) || /^(NEXT_PUBLIC_|EXPO_PUBLIC_)/.test(envName);
+}
+
+function looksLikeHttpDestination(envName: string, value: string, host: string): boolean {
+  if (/(URL|HOST|ENDPOINT|BASE)/.test(envName)) {
+    return true;
+  }
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) || host.includes(".");
 }
 
 function datastoreHintFromUrl(value: string): string | undefined {

@@ -3,6 +3,7 @@ import type { RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
 import { findDbtAdapter } from "./attribution.js";
+import { collectModuleConstants, resolveResourceName } from "./resources.js";
 import { asRecord, asString, tryParseYamlDocument } from "./yaml.js";
 
 const WRITE_PATTERNS: Array<{ regex: RegExp; resourceGroup?: number }> = [
@@ -50,14 +51,15 @@ export function tagDatastoreAccess(
   if (dbCalls.length === 0) {
     return [];
   }
-  const fallbackResource = firstResourceHint(text);
+  const constants = collectModuleConstants(text);
+  const fallbackResource = firstResourceHint(text, constants);
   const tagged: RawCall[] = [];
 
   for (const pattern of WRITE_PATTERNS) {
-    collectAccess(tagged, serviceId, file, text, lines, pattern, "write", dbCalls, fallbackResource);
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "write", dbCalls, fallbackResource, constants);
   }
   for (const pattern of READ_PATTERNS) {
-    collectAccess(tagged, serviceId, file, text, lines, pattern, "read", dbCalls, fallbackResource);
+    collectAccess(tagged, serviceId, file, text, lines, pattern, "read", dbCalls, fallbackResource, constants);
   }
   return tagged;
 }
