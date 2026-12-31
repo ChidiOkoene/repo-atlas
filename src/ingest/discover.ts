@@ -1,5 +1,12 @@
 import path from "node:path";
-import type { DiscoveredRepo, Language, PackageManager, PythonInstall, WorkspaceConfig } from "../domain/types.js";
+import type {
+  DiscoveredRepo,
+  Language,
+  PackageManager,
+  PythonInstall,
+  TestEvidenceMode,
+  WorkspaceConfig,
+} from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
 import { languageFromManifest, refineJsLanguage } from "../util/classify.js";
 import { isInside, listDirEntries, pathExists, readText } from "../util/fs.js";
@@ -18,7 +25,26 @@ const MANIFESTS = [
   "Dockerfile",
   "dbt_project.yml",
   "dbt_project.yaml",
+  "app.json",
+  "app.config.js",
+  "app.config.ts",
+  "pubspec.yaml",
+  "Podfile",
+  "settings.gradle",
+  "AndroidManifest.xml",
 ] as const;
+
+const MOBILE_ROOT_FILES = [
+  "app.json",
+  "app.config.js",
+  "app.config.ts",
+  "pubspec.yaml",
+  "Podfile",
+  "settings.gradle",
+  "AndroidManifest.xml",
+] as const;
+
+const TEST_EVIDENCE_MODES = new Set<TestEvidenceMode>(["exclude", "downweight", "include"]);
 
 const INFRA_DIRS = new Set(["k8s", "kubernetes", "manifests", "deploy", "infra"]);
 const MONOREPO_PARENTS = ["apps", "packages", "services"];
@@ -59,6 +85,13 @@ export async function readWorkspaceConfig(
   }
   if (typeof rec.firm === "string") {
     config.firm = rec.firm;
+  }
+  if (typeof rec.testEvidence === "string" && TEST_EVIDENCE_MODES.has(rec.testEvidence as TestEvidenceMode)) {
+    config.testEvidence = rec.testEvidence as TestEvidenceMode;
+  } else if (rec.testEvidence !== undefined) {
+    warnings.push(
+      warning("config-parse", "atlas.config.json testEvidence must be exclude, downweight, or include", "atlas.config.json"),
+    );
   }
   if (typeof rec.maxFileBytes === "number" && Number.isFinite(rec.maxFileBytes) && rec.maxFileBytes > 0) {
     config.maxFileBytes = rec.maxFileBytes;
@@ -157,6 +190,9 @@ async function addRepo(
   }
   if (pythonInstall) {
     repo.pythonInstall = pythonInstall;
+  }
+  if (await detectMobileApp(absPath)) {
+    repo.mobile = true;
   }
   repos.push(repo);
   seen.add(normalized);
@@ -477,8 +513,37 @@ async function readRepoName(
     case "Dockerfile":
     case "dbt_project.yml":
     case "dbt_project.yaml":
+    case "app.json":
+    case "app.config.js":
+    case "app.config.ts":
+    case "Podfile":
+    case "settings.gradle":
+    case "AndroidManifest.xml":
       return fallback;
+    case "pubspec.yaml": {
+      const match = text.match(/^\s*name:\s*["']?([A-Za-z0-9_]+)["']?/m);
+      return match?.[1] ?? fallback;
+    }
     default:
       return fallback;
   }
+}
+
+async function detectMobileApp(repoPath: string): Promise<boolean> {
+  for (const name of MOBILE_ROOT_FILES) {
+    if (await pathExists(path.join(repoPath, name))) {
+      return true;
+    }
+  }
+  if (await pathExists(path.join(repoPath, "android", "app", "src", "main", "AndroidManifest.xml"))) {
+    return true;
+  }
+  const packageJsonPath = path.join(repoPath, "package.json");
+  if (await pathExists(packageJsonPath)) {
+    const text = await readText(packageJsonPath);
+    if (/"react-native"\s*:/.test(text) || /"expo"\s*:/.test(text)) {
+      return true;
+    }
+  }
+  return false;
 }

@@ -215,14 +215,14 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - There is no hosted web UI, auth, or multi-tenant service
 - `sync` clones git remotes listed in `repo-atlas.yaml`; it does not call GitHub or GitLab hosting APIs
 - Extraction is static and heuristic. Dynamic SQL, ORM wrappers, generated clients, and resource names built at runtime are often missed
-- Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. It does not parse a full language AST
+- Read/write tagging looks for common SQL verbs, collection helpers, Qdrant search/upsert calls, and BigQuery query/load helpers. Bare `UPDATE` without `SET`, and `.search()` / `.retrieve()` without a nearby datastore client, are ignored. Test files are down-weighted by default and can be excluded with `atlas.config.json` `testEvidence`. Notebooks contribute code cells only. Tagging does not parse a full language AST
 - Inferred service-to-service data edges require a shared normalized resource name and the same or compatible datastore. Unqualified names shorter than 4 characters, and common words such as `data`, `items`, `users`, and `config`, are ignored unless the name is qualified (`schema.table` or `project.dataset.table`)
 - Collection and table names are resolved through same-file module constants when the assignment is a string literal. Runtime values and imported constants from other modules are not followed
 - Google Cloud Workflows extraction covers YAML `steps` that `call` HTTP URLs or named jobs. It does not execute workflows or resolve every connector
 - dbt extraction covers `sources`, `ref()`, and model files. The warehouse adapter is read from `dbt_project.yml` / `profiles.yml` when those files are in the dbt repository. Macros, snapshots, seeds, incremental predicates, and profiles stored only in `~/.dbt` are not fully modeled
 - Prisma attribution reads `provider` from `schema.prisma`. A Prisma client with no readable schema stays labeled `prisma` and is not assumed to be Postgres
 - Read/write tagging binds each operation to a datastore mentioned in the same file. A repo that talks to more than one database can still be mis-attributed when a file uses a shared helper with no local client or URL
-- Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden
+- Layer assignment uses detector tags, name heuristics, mobile manifests (Expo, React Native, Flutter, Android, iOS), and optional overrides. A service with an unusual name can land in the wrong band until overridden
 - Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, and most SaaS warehouses are not first-class unless added as detectors
 - Ingest respects `.gitignore`, skips common data directories (`data/`, `datasets/`, `raw/`, `outputs/`), skips `*.parquet` / `*.jsonl` / notebook checkpoints, and skips files over 2 MiB unless `atlas.config.json` `maxFileBytes` or `REPO_ATLAS_MAX_FILE_BYTES` raises the limit. Nested `.gitignore` negation rules are applied, but the matcher is not a full Git implementation
 - Directory walks are cached for the duration of one ingest. Progress lines go to stderr
