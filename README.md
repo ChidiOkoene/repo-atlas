@@ -190,7 +190,7 @@ my-firm/
   notifications/
 ```
 
-Each child directory with a recognized manifest (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, Dockerfiles, `dbt_project.yml`) is treated as a service repository. Image-only Compose/Kubernetes workloads such as Postgres, Redis, Kafka, and Qdrant become datastore or queue nodes.
+Each child directory with a recognized manifest (`package.json`, `pyproject.toml`, `go.mod`, `requirements.txt`, `requirements-*.txt`, `pom.xml`, `build.gradle`, `Cargo.toml`, `Dockerfile`, `Dockerfile.*`, `dbt_project.yml`) is treated as a service repository. A git repository root with no recognized manifest is treated as one service, including when the only manifests sit in subfolders. Image-only Compose/Kubernetes workloads such as Postgres, Redis, Kafka, and Qdrant become datastore or queue nodes.
 
 Datastore kinds come from an open detector registry. Built-in detectors currently cover Postgres, MySQL, MongoDB, Redis, SQLite, DynamoDB, MSSQL, Qdrant, BigQuery, GCS, S3, and a shared object-store kind for `RAW_STORE_BACKEND`, `RAW_STORE_ROOT`, and `MANIFEST_ROOT`. Third parties can register more detectors in process with `registerDatastoreDetector()`.
 
@@ -224,6 +224,8 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - Read/write tagging binds each operation to a datastore mentioned in the same file. A repo that talks to more than one database can still be mis-attributed when a file uses a shared helper with no local client or URL
 - Layer assignment uses detector tags, name heuristics, and optional overrides. A service with an unusual name can land in the wrong band until overridden
 - Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, and most SaaS warehouses are not first-class unless added as detectors
+- Ingest respects `.gitignore`, skips common data directories (`data/`, `datasets/`, `raw/`, `outputs/`), skips `*.parquet` / `*.jsonl` / notebook checkpoints, and skips files over 2 MiB unless `atlas.config.json` `maxFileBytes` or `REPO_ATLAS_MAX_FILE_BYTES` raises the limit. Nested `.gitignore` negation rules are applied, but the matcher is not a full Git implementation
+- Directory walks are cached for the duration of one ingest. Progress lines go to stderr
 - Object-store detection covers GCS and S3 clients, `gs://` / `s3://` URIs, bucket/prefix env vars, and shared `RAW_STORE_*` / `MANIFEST_ROOT` config names. It does not list bucket contents, resolve IAM, or follow signed URLs. Prefix matching uses the literal bucket and prefix strings found in source
 - Shared raw-store config without an explicit write or read still produces a lower-confidence inferred edge; producer direction is unknown in that case
 

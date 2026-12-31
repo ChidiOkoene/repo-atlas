@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { Evidence, RawCall } from "../domain/types.js";
 import { warning, type IngestWarning } from "../domain/warnings.js";
@@ -7,7 +8,7 @@ import { tagDatastoreAccess } from "./dataflow.js";
 import { extractObjectStoreCalls } from "./objectstore.js";
 import { appendAll } from "../util/append.js";
 import { hostFromUrl } from "../util/classify.js";
-import { LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
+import { getMaxExtractBytes, LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
 
 const SOURCE_EXTENSIONS = new Set([
   ".ts",
@@ -75,6 +76,11 @@ export async function extractSourceCalls(
     }
     const rel = relativePosix(workspace, file);
     try {
+      const info = await stat(file);
+      if (info.size > getMaxExtractBytes()) {
+        warnings.push(warning("file-too-large", `Skipped source file larger than ${getMaxExtractBytes()} bytes`, rel));
+        continue;
+      }
       const text = await readTextIfSource(file);
       if (text === undefined) {
         warnings.push(warning("binary-skip", "Skipped binary source file", rel));
