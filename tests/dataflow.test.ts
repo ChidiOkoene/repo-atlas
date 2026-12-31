@@ -399,12 +399,12 @@ ${tables}
   postgres:
     image: postgres:16
 `,
-      "api/requirements.txt": "psycopg\nprisma\n",
-      "api/main.py": `import os
-DATABASE_URL = os.environ["DATABASE_URL"]
+      "api/requirements.txt": "psycopg\n",
+      "api/main.py": `DATABASE_URL = "postgres://api:api@postgres:5432/app"
 SQL = "SELECT id FROM orders"
 `,
-      "api/db.py": `from prisma import Prisma
+      "api/db.py": `import os
+url = os.environ["DATABASE_URL"]
 SQL = "SELECT id FROM payments"
 `,
     });

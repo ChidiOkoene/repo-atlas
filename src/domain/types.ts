@@ -263,6 +263,7 @@ export interface WorkspaceConfig {
   aliases?: Record<string, string>;
   testEvidence?: TestEvidenceMode;
   maxFileBytes?: number;
+  dbt?: DbtWorkspaceConfig;
 }
 
 export interface DiscoveredRepo {

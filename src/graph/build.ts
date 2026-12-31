@@ -39,6 +39,8 @@ interface GraphBuildState {
   resourceSets: Map<string, Set<string>>;
   writersByResource: Map<string, Set<string>>;
   readersByResource: Map<string, Set<string>>;
+  writerDatastores: Map<string, Set<string>>;
+  readerDatastores: Map<string, Set<string>>;
   serviceWriteConfidence: Map<string, number>;
   serviceReadConfidence: Map<string, number>;
   dbtOriginDatastores: Set<string>;
@@ -51,6 +53,8 @@ function createBuildState(): GraphBuildState {
     resourceSets: new Map(),
     writersByResource: new Map(),
     readersByResource: new Map(),
+    writerDatastores: new Map(),
+    readerDatastores: new Map(),
     serviceWriteConfidence: new Map(),
     serviceReadConfidence: new Map(),
     dbtOriginDatastores: new Set(),
@@ -215,9 +219,9 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     );
   }
 
-  linkGenericDatastores(datastores, edges, warnings);
-  inferDataFlowEdges(services, datastores, edges);
-  inferObjectStoreFlowEdges(services, datastores, edges);
+  linkGenericDatastores(datastores, edges, warnings, state);
+  inferDataFlowEdges(services, datastores, edges, warnings, state);
+  inferObjectStoreFlowEdges(services, datastores, edges, state);
 
   const graph: AtlasGraph = {
     version: "1",
@@ -410,7 +414,7 @@ function applyCall(
         state,
       );
       if (call.resource) {
-        indexServiceResource(state, call.access, call.resource, from, call.confidence);
+        indexServiceResource(state, call.access, call.resource, from, target, call.confidence);
       }
       return;
     }
@@ -526,8 +530,9 @@ function linkGenericDatastores(
 ): void {
   const generic = [...datastores.values()].filter(
     (node) =>
-      node.name === "DATABASE_URL" ||
-      (node.datastoreKind === "unknown" && node.name !== "prisma" && node.name !== "dbt"),
+      (node.name === "DATABASE_URL" ||
+        (node.datastoreKind === "unknown" && node.name !== "prisma" && node.name !== "dbt")) &&
+      !isDbtOriginDatastore(node, state),
   );
   const concrete = [...datastores.values()].filter(
     (node) => node.datastoreKind !== "unknown" && node.name !== "DATABASE_URL" && node.name !== "prisma" && node.name !== "dbt",
@@ -613,16 +618,16 @@ function inferDataFlowEdges(
   services: Map<string, ServiceNode>,
   datastores: Map<string, DatastoreNode>,
   edges: Map<string, Edge>,
+  warnings: AtlasGraph["warnings"],
+  state: GraphBuildState,
 ): void {
-  const writes = new Map<string, Edge[]>();
-  const reads = new Map<string, Edge[]>();
-  for (const edge of edges.values()) {
-    const rawResource = edge.resource ?? resourceFromAccessContract(edge.contract);
-    if (!rawResource || !services.has(edge.from) || edge.inferred) {
+  const shared = new Map<string, { writer: string; reader: string; resources: Set<string> }>();
+  for (const [resource, writers] of state.writersByResource) {
+    if (isGenericResourceName(resource)) {
       continue;
     }
-    const resource = normalizeQualifiedResource(rawResource);
-    if (isGenericResourceName(resource)) {
+    const readers = state.readersByResource.get(resource);
+    if (!readers) {
       continue;
     }
     for (const writer of writers) {
@@ -633,6 +638,9 @@ function inferDataFlowEdges(
         if (writer === reader || !services.has(reader)) {
           continue;
         }
+        if (!resourceDatastoresCompatible(datastores, state, resource, writer, reader)) {
+          continue;
+        }
         const key = `${writer}\0${reader}`;
         const current = shared.get(key) ?? { writer, reader, resources: new Set<string>() };
         current.resources.add(resource);
@@ -641,45 +649,67 @@ function inferDataFlowEdges(
     }
   }
 
-  for (const [resource, writeEdges] of writes) {
-    const readEdges = reads.get(resource) ?? [];
-    for (const write of writeEdges) {
-      for (const read of readEdges) {
-        if (write.from === read.from) {
-          continue;
-        }
-        if (!datastoresCompatible(datastores, write.to, read.to)) {
-          continue;
-        }
-        const confidence = Math.min(write.confidence ?? 0.6, read.confidence ?? 0.6);
-        const evidence = write.evidence[0] ?? read.evidence[0];
-        if (!evidence) {
-          continue;
-        }
-        addEdge(edges, write.from, read.from, "data-read", `flow:${resource}`, evidence, {
-          resource,
-          confidence,
-          inferred: true,
-          reason: `writer and reader share resource ${resource}`,
-        });
-        const inferred = edges.get(edgeId(write.from, read.from, "data-read", `flow:${resource}`));
-        if (inferred) {
-          for (const item of read.evidence) {
-            if (!inferred.evidence.some((existing) => existing.file === item.file && existing.line === item.line)) {
-              inferred.evidence.push(item);
-            }
-          }
-        }
-      }
+  const duplicatePairs = findDuplicateDbtPairs(services, state, warnings);
+
+  for (const pair of [...shared.values()].sort((a, b) => `${a.writer}->${a.reader}`.localeCompare(`${b.writer}->${b.reader}`))) {
+    if (duplicatePairs.has(`${pair.writer}\0${pair.reader}`) || duplicatePairs.has(`${pair.reader}\0${pair.writer}`)) {
+      continue;
     }
-    const inferred = edges.get(edgeId(pair.writer, pair.reader, "data-read"));
-    if (inferred && readEdge) {
-      for (const item of readEdge.evidence) {
-        mergeEvidence(inferred, item, state, true);
+    const writeEdge = findServiceDatastoreEdge(edges, pair.writer, "data-write");
+    const readEdge = findServiceDatastoreEdge(edges, pair.reader, "data-read");
+    const evidence = writeEdge?.evidence[0] ?? readEdge?.evidence[0];
+    if (!evidence) {
+      continue;
+    }
+    const writeConfidence = state.serviceWriteConfidence.get(pair.writer) ?? writeEdge?.confidence ?? 0.6;
+    const readConfidence = state.serviceReadConfidence.get(pair.reader) ?? readEdge?.confidence ?? 0.6;
+    const resources = [...pair.resources].sort((a, b) => a.localeCompare(b));
+    const firstResource = resources[0];
+    const reason =
+      resources.length === 1
+        ? `writer and reader share resource ${firstResource}`
+        : `writer and reader share ${resources.length} resources`;
+    addEdge(edges, pair.writer, pair.reader, "data-read", undefined, evidence, {
+      ...(firstResource ? { resource: firstResource } : {}),
+      confidence: Math.min(writeConfidence, readConfidence),
+      inferred: true,
+      reason,
+    }, state);
+    const created = edges.get(edgeId(pair.writer, pair.reader, "data-read"));
+    if (created) {
+      for (const resource of resources.slice(1)) {
+        mergeResource(created, resource, state, true);
       }
-      inferred.reason = reason;
+      if (readEdge) {
+        for (const item of readEdge.evidence) {
+          mergeEvidence(created, item, state, true);
+        }
+      }
+      created.reason = reason;
     }
   }
+}
+
+function resourceDatastoresCompatible(
+  datastores: Map<string, DatastoreNode>,
+  state: GraphBuildState,
+  resource: string,
+  writer: string,
+  reader: string,
+): boolean {
+  const writeStores = state.writerDatastores.get(`${resource}\0${writer}`) ?? new Set<string>();
+  const readStores = state.readerDatastores.get(`${resource}\0${reader}`) ?? new Set<string>();
+  if (writeStores.size === 0 || readStores.size === 0) {
+    return true;
+  }
+  for (const writeTo of writeStores) {
+    for (const readTo of readStores) {
+      if (datastoresCompatible(datastores, writeTo, readTo)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function datastoresCompatible(
@@ -1088,12 +1118,19 @@ function indexServiceResource(
   access: "read" | "write",
   resource: string,
   serviceIdValue: string,
+  datastoreIdValue: string,
   confidence: number | undefined,
 ): void {
+  const normalized = normalizeQualifiedResource(resource);
   const map = access === "write" ? state.writersByResource : state.readersByResource;
-  const set = map.get(resource) ?? new Set<string>();
+  const set = map.get(normalized) ?? new Set<string>();
   set.add(serviceIdValue);
-  map.set(resource, set);
+  map.set(normalized, set);
+  const storeMap = access === "write" ? state.writerDatastores : state.readerDatastores;
+  const storeKey = `${normalized}\0${serviceIdValue}`;
+  const stores = storeMap.get(storeKey) ?? new Set<string>();
+  stores.add(datastoreIdValue);
+  storeMap.set(storeKey, stores);
   if (confidence !== undefined) {
     const confMap = access === "write" ? state.serviceWriteConfidence : state.serviceReadConfidence;
     confMap.set(serviceIdValue, Math.max(confMap.get(serviceIdValue) ?? 0, confidence));

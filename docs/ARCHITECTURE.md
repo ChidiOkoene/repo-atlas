@@ -125,6 +125,9 @@ Edge kinds live in an open registry (`registerEdgeType()`). Built-in kinds:
 | `db-access` | Service reads or writes a datastore |
 | `data-read` | Service reads a named datastore resource |
 | `data-write` | Service writes a named datastore resource |
+| `depends-on` | Coarser Compose/Kubernetes/env dependency |
+| `workflow-trigger` | Workflow or job step triggers another service or job |
+| `manual-override` | Edge added or relabeled from workspace configuration |
 
 `data-read`, `data-write`, and `db-access` edge ids are `edge:${from}->${to}:${kind}` with no resource suffix. Aggregated edges may carry:
 
@@ -134,9 +137,6 @@ Edge kinds live in an open registry (`registerEdgeType()`). Built-in kinds:
 - `resource`: kept only when `resourceCount === 1`
 
 Evidence on those edges is capped at 10 first-seen items. Other edge kinds keep the previous id and evidence behaviour.
-| `depends-on` | Coarser Compose/Kubernetes/env dependency |
-| `workflow-trigger` | Workflow or job step triggers another service or job |
-| `manual-override` | Edge added or relabeled from workspace configuration |
 
 Existing extractors still emit `http` and `db-access`. The additional kinds are registered so later pipeline stages and third parties can use them without changing the closed union.
 
@@ -167,7 +167,7 @@ IDs are stable slugs (`src/domain/ids.ts`) so vault links and later diffs can ke
 5. **Parse Terraform** (`.tf`) across the workspace with a linear brace scanner. Datastore, queue/topic, and matched service resources become infra hints with `file:line` evidence.
 6. **Parse OpenAPI** (`openapi.yaml` / `swagger.json`, …) inside each repo into endpoints.
 7. **Parse Protobuf** (`.proto`) into gRPC endpoints (`Service/Method`) and **GraphQL** (`.graphql`, `.gql`) into Query/Mutation/Subscription fields, including `extend type` roots.
-8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges bound to the adapter in `profiles.yml` or `dbt_project.yml` (for example BigQuery). Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
+8. **Scan dbt and workflows.** dbt `sources`, `ref()`, and models become `data-read` / `data-write` edges bound to the adapter in `profiles.yml` or `dbt_project.yml` (for example BigQuery). Generated catalogs (`catalog/*.generated.yml`), `target/`, `dbt_packages/`, `logs/`, and YAML larger than 5 MB are skipped with a `dbt-skip-generated` warning unless `atlas.config.json` sets `dbt.includeGenerated` to true. Unresolved adapters stay on a `dbt` datastore and emit `dbt-target-unresolved`. Google Cloud Workflows YAML steps that call a service or job become `workflow-trigger` edges.
 9. **Scan source** (`.ts`, `.js`, `.py`, `.go`, `.ipynb` code cells, …) for:
    - HTTP clients (`fetch`, `axios`, `httpx`, `requests`)
    - gRPC clients (`<Service>Client`, `<Service>Stub`, `New<Service>Client`, `grpc.Dial`, `grpc.insecure_channel`) when the target matches a known service
@@ -191,8 +191,8 @@ Malformed Compose, Kubernetes, OpenAPI, Protobuf, GraphQL, Terraform, or `atlas.
 3. Register hostname aliases (`orders`, `orders.default.svc`, package names, and `repo-atlas.yaml` `aliases` hostnames).
 4. Convert `depends_on` and env host references into edges.
 5. Convert source calls into typed edges, creating topic or external nodes when needed.
-6. Infer a data edge from service A to service B when A writes a resource that B reads, the names match after qualification (`project.dataset.table` → `dataset.table`), the name is not a short or generic token, and both sides resolve to the same or compatible datastore. Also infer producer-to-consumer edges for shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, `resource`, and combined evidence.
-7. Deduplicate edges by `(from, to, kind, contract)` and accumulate evidence.
+6. Infer at most one data edge from service A to service B when A writes resources that B reads, the names match after qualification (`project.dataset.table` → `dataset.table`), the name is not a short or generic token, and both sides resolve to the same or compatible datastore. Shared resources are listed on `resources` / `resourceCount`. Identical dbt projects emit `duplicate-dbt-project` and skip reciprocal inferred edges. Also infer producer-to-consumer edges for shared object-store buckets, prefixes, or raw-store config names. Inferred edges carry `inferred`, `confidence`, `reason`, `resource` when a single resource remains, and combined evidence.
+7. Deduplicate `data-read`, `data-write`, and `db-access` edges by `(from, to, kind)` and other kinds by `(from, to, kind, contract)`, accumulating evidence and resources. Re-pointed generic datastore edges that collide are merged.
 8. Apply workspace `repo-atlas.yaml` overrides that add, remove, or relabel edges and layers.
 9. Assign layers: ingestion, processing, storage, serving. Mobile apps detected from Expo, React Native, Flutter, Android, or iOS manifests start in the serving layer.
 
