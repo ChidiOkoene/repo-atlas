@@ -18,13 +18,14 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/cli.js', 0o755))\"",
+    "build": "tsc -p tsconfig.json && node scripts/copy-export-assets.mjs && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/cli.js', 0o755))\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "repo-atlas": "node dist/cli.js"
   },
   "dependencies": {
+    "elkjs": "^0.12.2",
     "yaml": "2.9.1"
   },
   "devDependencies": {

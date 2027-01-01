@@ -11,10 +11,6 @@ RepoAtlas syncs a multi-repo workspace, recovers how services actually talk to e
 
 </div>
 
-![Harbor Market Atlas Explorer in light theme, with the payments service selected and blast radius highlighted](docs/assets/explorer-graph-light.png)
-
-*Harbor Market is a fictional fixture in this repository. The screenshot is a real `export-html` render from the current CLI.*
-
 ## Watch RepoAtlas in Action
 
 - **[90-second quick demo](https://youtu.be/SF3_iPOV2h0)** — End-to-end tour of multi-repo ingest, generated vault docs, offline HTML Atlas Explorer, drift detection, PR blast radius, and MCP.
@@ -31,7 +27,7 @@ Single-repo wikis describe one service at a time. Hosted internal developer port
 | **Multi-repo ingest** | `repo-atlas sync` clones or updates repos listed in `repo-atlas.yaml`. `repo-atlas ingest` scans REST/OpenAPI, Protobuf/gRPC, GraphQL, Kafka/queues, Docker Compose, Kubernetes, Terraform, Qdrant, BigQuery, GCS, S3, dbt, and Google Cloud Workflows. |
 | **Living architecture vault** | Firm-wide `ARD.md`, `CONTRACTS.md`, Mermaid diagrams, and a per-service `FIRST-WEEK-GUIDE.md` onboarding vault. |
 | **Architecture drift** | Re-ingest writes `DRIFT.md`. `repo-atlas drift --fail-on-drift` compares two `atlas-graph.json` snapshots and can fail CI. |
-| **Offline Atlas Explorer** | `repo-atlas export-html` writes one self-contained HTML file with a clickable service graph, blast-radius highlighting, contracts, onboarding, drift, and light/dark themes. |
+| **Offline Atlas Explorer** | `repo-atlas export-html` writes one self-contained HTML file with an ELK layered graph, layer swimlanes, focus mode, evidence details, contracts, onboarding, drift, and light/dark themes. |
 | **MCP for coding agents** | `repo-atlas mcp` is a local stdio server with six read-only tools: `list_services`, `get_service_overview`, `get_blast_radius`, `trace_path`, `get_shared_contracts`, and `search_architecture`. |
 | **PR blast radius** | `repo-atlas pr-impact` maps a file list, unified diff, or git range onto downstream services. The reusable GitHub Action in `action.yml` posts or updates one sticky pull request comment. |
 
@@ -43,7 +39,7 @@ Extraction is static and heuristic. RepoAtlas reads source and config; it does n
 
 ![Contracts tab listing REST, gRPC, GraphQL, queue, and datastore contracts with file and line evidence](docs/assets/explorer-contracts.png)
 
-*Contracts tab from a vault built by ingesting both fictional fixtures together, so every protocol family is visible in one table. Evidence is `file:line` from the scanned workspace.*
+*Contracts tab from the Harbor Market vault. Evidence is `file:line` from the scanned workspace.*
 
 ## 60-second quickstart
 
@@ -58,7 +54,17 @@ node dist/cli.js ingest examples/harbor-market --out ./vault
 node dist/cli.js export-html ./vault
 ```
 
-Open `vault/atlas.html` in a browser via `file://`. The explorer embeds the graph and vault pages. It does not load scripts, styles, or fonts from the network.
+Open `vault/atlas.html` in a browser via `file://`. The explorer embeds the graph, vault pages, layout engine, fonts, and icons. It does not load scripts, styles, or fonts from the network.
+
+## Explorer
+
+`repo-atlas export-html` writes a single offline HTML file. The graph uses a bundled ELK layered layout, top to bottom, with orthogonal edges and labelled swimlanes for ingestion, processing, storage, serving, and external nodes. Services, datastores, queues, and externals use distinct shapes. Selecting a node highlights upstream and downstream neighbors and opens a details panel with contracts, blast radius, confidence, resource counts, and `file:line` evidence.
+
+The canvas supports pan, zoom, zoom-to-fit, a minimap, search, and filters for node kind, layer, protocol, edge kind, and inferred edges. Light and dark themes follow `prefers-color-scheme` and a toggle. The current view can be downloaded as SVG or PNG.
+
+![Harbor Market Atlas Explorer in light theme, with the payments service selected and blast radius highlighted](docs/assets/explorer-graph-light.png)
+
+*Harbor Market is a fictional fixture in this repository. The screenshot is a real `export-html` render from the current CLI.*
 
 Try the second fixture the same way:
 
@@ -224,6 +230,8 @@ These fixtures exist to exercise the CLI. They are not production systems and co
 - Prisma attribution reads `provider` from `schema.prisma`. A Prisma client with no readable schema stays labeled `prisma` and is not assumed to be Postgres
 - Read/write tagging binds each operation to a datastore mentioned in the same file. A repo that talks to more than one database can still be mis-attributed when a file uses a shared helper with no local client or URL
 - Layer assignment uses detector tags, name heuristics, mobile manifests (Expo, React Native, Flutter, Android, iOS), and optional overrides. A service with an unusual name can land in the wrong band until overridden
+- The HTML explorer needs a current browser with `DecompressionStream` so the bundled ELK layout engine can be unpacked from the single file. Very large graphs still lay out in the browser and can take a few seconds before the first paint
+- Explorer layout uses elkjs, which is dual-licensed EPL-2.0 OR GPL-3.0-or-later. Inter and JetBrains Mono are embedded under the SIL Open Font License. Tech marks come from Simple Icons (CC0), with original fallbacks for gRPC and Pub/Sub
 - Datastores other than the registered detectors appear only when an image, URL, or client pattern matches. Elasticsearch, Kafka-as-store, and most SaaS warehouses are not first-class unless added as detectors
 - Ingest respects `.gitignore`, skips common data directories (`data/`, `datasets/`, `raw/`, `outputs/`), skips `*.parquet` / `*.jsonl` / notebook checkpoints, and skips files over 2 MiB unless `atlas.config.json` `maxFileBytes` or `REPO_ATLAS_MAX_FILE_BYTES` raises the limit. Nested `.gitignore` negation rules are applied, but the matcher is not a full Git implementation
 - Directory walks are cached for the duration of one ingest. Progress lines go to stderr
