@@ -421,7 +421,11 @@ function extractDbCalls(
     }
   }
 
+  const objectStoreClient = hasObjectStoreClient(text);
   for (const match of matchDatastoreDetectors(text)) {
+    if (isObjectStoreUriMatch(text, match.index) && (!objectStoreClient || isPlaceholderObjectUri(text, match.index))) {
+      continue;
+    }
     const line = lines.lineAt(match.index);
     calls.push({
       fromServiceId: serviceId,
@@ -431,6 +435,61 @@ function extractDbCalls(
     });
   }
   return calls;
+}
+
+const PLACEHOLDER_OBJECT_CONNECTIONS = new Set([
+  "aws_default",
+  "s3_default",
+  "google_cloud_default",
+  "conn_id",
+  "aws_conn_id",
+  "s3_conn_id",
+  "gcp_conn_id",
+]);
+
+const PLACEHOLDER_OBJECT_BUCKETS = new Set(["bucket", "my-bucket", "my_bucket", "example", "example-bucket", "example_bucket"]);
+
+function hasObjectStoreClient(text: string): boolean {
+  return (
+    /\bboto3\.(?:client|resource)\s*\(\s*["']s3["']/.test(text) ||
+    /\bS3Client\s*\(/.test(text) ||
+    /@aws-sdk\/client-s3/.test(text) ||
+    /\bgoogle\.cloud\.storage\b/.test(text) ||
+    /\bfrom\s+google\.cloud\s+import\s+storage\b/.test(text) ||
+    /@google-cloud\/storage/.test(text) ||
+    /\bstorage\.Client\s*\(/.test(text) ||
+    /\bObjectStoragePath\s*\(/.test(text)
+  );
+}
+
+function isObjectStoreUriMatch(text: string, index: number): boolean {
+  const slice = text.slice(index, index + 5).toLowerCase();
+  return slice.startsWith("s3://") || slice.startsWith("gs://");
+}
+
+function isPlaceholderObjectUri(text: string, index: number): boolean {
+  const window = text.slice(index, index + 160);
+  const match = window.match(/^(?:s3|gs):\/\/(?:([^/@\s"'`]+)@)?([^/\s"'`]+)/i);
+  const connection = match?.[1]?.toLowerCase();
+  const bucket = match?.[2]?.toLowerCase();
+  if (connection && PLACEHOLDER_OBJECT_CONNECTIONS.has(connection)) {
+    return true;
+  }
+  return Boolean(bucket && PLACEHOLDER_OBJECT_BUCKETS.has(bucket));
+}
+
+function isDocumentationHost(host: string): boolean {
+  const value = host.toLowerCase();
+  return (
+    value === "example.com" ||
+    value.endsWith(".example.com") ||
+    value === "example.org" ||
+    value.endsWith(".example.org") ||
+    value === "example.net" ||
+    value.endsWith(".example.net") ||
+    value === "example.invalid" ||
+    value.endsWith(".example.invalid")
+  );
 }
 
 function resolveTarget(
@@ -446,7 +505,7 @@ function resolveTarget(
   }
 
   const host = hostFromUrl(candidate);
-  if (!host) {
+  if (!host || isDocumentationHost(host)) {
     return undefined;
   }
 

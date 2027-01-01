@@ -13,6 +13,8 @@ export interface ComposeParseResult {
   aliases: Record<string, string>;
   evidence: Evidence[];
   warnings: IngestWarning[];
+  profilesByService: Record<string, string[]>;
+  imagesByService: Record<string, string>;
 }
 
 const COMPOSE_NAMES = [
@@ -55,6 +57,8 @@ export async function parseComposeFile(
     aliases: {},
     evidence: [],
     warnings: [],
+    profilesByService: {},
+    imagesByService: {},
   };
 
   const parsed = tryParseYamlDocument(text);
@@ -114,6 +118,8 @@ export async function parseComposeFile(
 
     result.envByService[serviceName] = envMap(spec.environment);
     result.portsByService[serviceName] = parsePorts(spec.ports);
+    result.profilesByService[serviceName] = parseProfiles(spec.profiles);
+    result.imagesByService[serviceName] = image;
     const buildContext = composeBuildContext(spec.build);
     if (buildContext) {
       const folder = buildContext.replace(/^\.\//, "").replace(/\/+$/, "");
@@ -155,6 +161,23 @@ export async function parseComposeFile(
   }
 
   return result;
+}
+
+export function isOverrideComposeFile(filePath: string): boolean {
+  const base = path.basename(filePath).toLowerCase();
+  return (
+    base === "docker-compose.override.yml" ||
+    base === "docker-compose.override.yaml" ||
+    base === "compose.override.yml" ||
+    base === "compose.override.yaml"
+  );
+}
+
+function parseProfiles(value: unknown): string[] {
+  if (typeof value === "string" && value.trim()) {
+    return [value.trim()];
+  }
+  return asStringArray(value);
 }
 
 function composeBuildContext(value: unknown): string | undefined {

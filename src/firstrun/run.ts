@@ -23,6 +23,7 @@ export interface FirstRunOptions {
   github?: string;
   token?: string;
   html: boolean;
+  includeTooling?: boolean;
   fetchImpl?: FetchLike;
 }
 
@@ -72,7 +73,7 @@ export async function runFirstRun(options: FirstRunOptions, io: CliIo): Promise<
   }
 
   io.stderr.write(`Ingesting ${workspace}...\n`);
-  const inventory = await ingestWorkspace(workspace);
+  const inventory = await ingestWorkspace(workspace, options.includeTooling === true ? { includeTooling: true } : {});
   const graph = buildGraph(inventory);
   if (graph.services.length === 0) {
     throw noManifestsError(workspace);

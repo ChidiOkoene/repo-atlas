@@ -50,7 +50,8 @@ Ingest-time options for a workspace:
   "firm": "Harbor Market",
   "testEvidence": "downweight",
   "maxFileBytes": 2097152,
-  "dbt": { "includeGenerated": false }
+  "dbt": { "includeGenerated": false },
+  "includeTooling": false
 }
 ```
 
@@ -60,6 +61,7 @@ Ingest-time options for a workspace:
 | `testEvidence` | `exclude`, `downweight`, or `include` |
 | `maxFileBytes` | Skip source files larger than this |
 | `dbt.includeGenerated` | Include generated dbt catalogs |
+| `includeTooling` | Include Compose mail catchers, test runners, DB admin UIs, `dev`/`test` profiles, and override-only services. Default `false`. CLI: `--include-tooling` |
 
 ## Environment
 

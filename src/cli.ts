@@ -84,8 +84,9 @@ async function runIngest(args: string[], io: CliIo): Promise<number> {
   const workspace = args.find((arg) => !arg.startsWith("-"));
   const out = flagValue(args, "--out");
   const force = args.includes("--force");
+  const includeTooling = args.includes("--include-tooling");
   if (!workspace || !out) {
-    io.stderr.write("Usage: repo-atlas ingest <workspace> --out <vault> [--force]\n");
+    io.stderr.write("Usage: repo-atlas ingest <workspace> --out <vault> [--force] [--include-tooling]\n");
     return 1;
   }
 
@@ -107,7 +108,7 @@ async function runIngest(args: string[], io: CliIo): Promise<number> {
     }
   }
 
-  const inventory = await ingestWorkspace(workspaceAbs);
+  const inventory = await ingestWorkspace(workspaceAbs, includeTooling ? { includeTooling: true } : {});
   const graph = buildGraph(inventory);
   const drift = await writeVault(graph, outAbs);
   io.stdout.write(
@@ -741,6 +742,7 @@ async function runDefault(args: string[], io: CliIo): Promise<number> {
     {
       cwd: process.cwd(),
       html: parsed.html,
+      ...(parsed.includeTooling ? { includeTooling: true } : {}),
       ...(parsed.workspace ? { workspace: parsed.workspace } : {}),
       ...(parsed.out ? { out: parsed.out } : {}),
       ...(parsed.github ? { github: parsed.github } : {}),
@@ -776,7 +778,16 @@ function parseFirstRunArgs(
   args: string[],
   init: boolean,
 ):
-  | { ok: true; workspace?: string; out?: string; github?: string; token?: string; html: boolean; force: boolean }
+  | {
+      ok: true;
+      workspace?: string;
+      out?: string;
+      github?: string;
+      token?: string;
+      html: boolean;
+      force: boolean;
+      includeTooling: boolean;
+    }
   | { ok: false; error: string } {
   let workspace: string | undefined;
   let out: string | undefined;
@@ -784,6 +795,7 @@ function parseFirstRunArgs(
   let token: string | undefined;
   let html = true;
   let force = false;
+  let includeTooling = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] ?? "";
@@ -793,6 +805,10 @@ function parseFirstRunArgs(
     }
     if (arg === "--force") {
       force = true;
+      continue;
+    }
+    if (arg === "--include-tooling") {
+      includeTooling = true;
       continue;
     }
     if (arg === "--workspace" || arg === "--out" || arg === "--github" || arg === "--token") {
@@ -840,6 +856,7 @@ function parseFirstRunArgs(
     ok: true,
     html,
     force,
+    includeTooling,
     ...(workspace ? { workspace } : {}),
     ...(out ? { out } : {}),
     ...(github ? { github } : {}),
@@ -851,10 +868,10 @@ function helpText(): string {
   return `RepoAtlas — firm-level multi-repo architecture vault
 
 Usage:
-  repo-atlas [--workspace <dir>] [--out <dir>] [--github <org-or-user>] [--token <token>] [--no-html]
+  repo-atlas [--workspace <dir>] [--out <dir>] [--github <org-or-user>] [--token <token>] [--no-html] [--include-tooling]
   repo-atlas init [--workspace <dir>] [--github <org-or-user>] [--token <token>] [--force]
   repo-atlas sync [--config <repo-atlas.yaml>] [--workspace <dir>] [--out <dir>] [--vault <dir>] [--html <file.html>] [--only name1,name2] [--concurrency <n>] [--dry-run] [--ingest] [--export-html] [--json]
-  repo-atlas ingest <workspace> --out <vault> [--force]
+  repo-atlas ingest <workspace> --out <vault> [--force] [--include-tooling]
   repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
   repo-atlas drift <old-graph.json> <new-graph.json> [--out <DRIFT.md>] [--json] [--fail-on-drift]
   repo-atlas export-html <vault-dir> [--out <file.html>] [--graph <atlas-graph.json>]
