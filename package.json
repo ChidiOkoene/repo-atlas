@@ -22,7 +22,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "repo-atlas": "node dist/cli.js"
+    "repo-atlas": "node dist/cli.js",
+    "bench": "node bench/run.mjs"
   },
   "dependencies": {
     "yaml": "2.9.1"

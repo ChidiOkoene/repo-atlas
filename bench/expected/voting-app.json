@@ -1,0 +1,10 @@
+{
+  "services": ["vote", "result", "worker"],
+  "datastores": ["redis", "postgres"],
+  "edges": [
+    { "from": "vote", "to": "redis", "kind": "db-access" },
+    { "from": "worker", "to": "redis", "kind": "db-access" },
+    { "from": "worker", "to": "db", "kind": "db-access" },
+    { "from": "result", "to": "db", "kind": "db-access" }
+  ]
+}

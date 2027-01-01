@@ -34,6 +34,8 @@ const MANIFESTS = [
   "AndroidManifest.xml",
 ] as const;
 
+const DOTNET_MANIFEST = /\.(?:sln|csproj)$/i;
+
 const MOBILE_ROOT_FILES = [
   "app.json",
   "app.config.js",
@@ -119,6 +121,13 @@ export async function discoverRepos(workspace: string): Promise<DiscoverResult> 
   }
 
   if (!monorepo && (await isGitRepo(workspace)) && !(await hasGitRepoChildren(workspace))) {
+    const units = await findPolyglotServiceUnits(workspace);
+    if (units.length >= 2) {
+      for (const rel of units) {
+        await addRepo(workspace, rel, repos, seen, warnings);
+      }
+      return { repos, warnings };
+    }
     await addRepo(workspace, ".", repos, seen, warnings, { allowMissingManifest: true });
     return { repos, warnings };
   }
@@ -151,6 +160,10 @@ export async function discoverRepos(workspace: string): Promise<DiscoverResult> 
   }
 
   if (!monorepo && repos.length === 0 && (rootManifest || (await findNestedManifest(workspace)))) {
+    await addRepo(workspace, ".", repos, seen, warnings, { allowMissingManifest: true });
+  }
+
+  if (repos.length === 0 && (await looksLikeAirflowProject(workspace))) {
     await addRepo(workspace, ".", repos, seen, warnings, { allowMissingManifest: true });
   }
 
@@ -207,6 +220,63 @@ async function addRepo(
       warning("nested-manifest", `Discovered nested manifest ${manifest.file} under ${normalized}`, normalized),
     );
   }
+}
+
+const SERVICE_UNIT_PARENTS = ["", "src", "apps", "services", "packages", "cmd"];
+const SKIP_SERVICE_DIRS = new Set([
+  ...INFRA_DIRS,
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+  "docs",
+  "doc",
+  "tests",
+  "test",
+  "scripts",
+  "script",
+  "vendor",
+  "target",
+  "protos",
+  "proto",
+  "release",
+  "helm",
+  "charts",
+  "helm-chart",
+  "examples",
+  "example",
+  ".git",
+]);
+
+async function findPolyglotServiceUnits(workspace: string): Promise<string[]> {
+  const units: string[] = [];
+  const seen = new Set<string>();
+  for (const parent of SERVICE_UNIT_PARENTS) {
+    const absParent = parent ? path.join(workspace, parent) : workspace;
+    if (!(await pathExists(absParent))) {
+      continue;
+    }
+    let entries: Array<{ name: string; isDirectory: boolean }>;
+    try {
+      entries = await listDirEntries(absParent);
+    } catch {
+      continue;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory || entry.name.startsWith(".") || SKIP_SERVICE_DIRS.has(entry.name)) {
+        continue;
+      }
+      const rel = parent ? path.posix.join(parent, entry.name) : entry.name;
+      if (seen.has(rel)) {
+        continue;
+      }
+      if ((await findManifest(path.join(workspace, rel))) || (await findNestedManifest(path.join(workspace, rel)))) {
+        units.push(rel);
+        seen.add(rel);
+      }
+    }
+  }
+  return units.filter((unit) => !units.some((other) => other !== unit && other.startsWith(`${unit}/`)));
 }
 
 async function detectMonorepo(
@@ -304,8 +374,30 @@ async function findManifest(repoPath: string): Promise<string | undefined> {
     .filter((entry) => !entry.isDirectory)
     .map((entry) => entry.name)
     .sort()
-    .find((name) => /^requirements-.+\.txt$/i.test(name) || /^Dockerfile\..+/i.test(name));
+    .find(
+      (name) =>
+        /^requirements-.+\.txt$/i.test(name) || /^Dockerfile\..+/i.test(name) || DOTNET_MANIFEST.test(name),
+    );
   return variant;
+}
+
+async function looksLikeAirflowProject(workspace: string): Promise<boolean> {
+  let entries: Array<{ name: string; isDirectory: boolean }>;
+  try {
+    entries = await listDirEntries(workspace);
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory || !entry.name.endsWith(".py")) {
+      continue;
+    }
+    const text = await readText(path.join(workspace, entry.name));
+    if (/\bfrom\s+airflow\b/.test(text) || /\bDAG\s*\(/.test(text) || /@dag\b/.test(text)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function findManifestShallow(

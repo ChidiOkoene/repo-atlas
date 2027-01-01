@@ -1,0 +1,8 @@
+{
+  "services": ["jaffle_shop"],
+  "datastores": ["dbt"],
+  "edges": [
+    { "from": "jaffle_shop", "to": "dbt", "kind": "data-read" },
+    { "from": "jaffle_shop", "to": "dbt", "kind": "data-write" }
+  ]
+}

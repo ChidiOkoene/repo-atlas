@@ -18,7 +18,7 @@ export async function findKubernetesFiles(workspace: string): Promise<string[]> 
   return files.filter((file) => {
     const rel = relativePosix(workspace, file);
     const base = path.basename(file).toLowerCase();
-    const inK8sDir = /(^|\/)(k8s|kubernetes|manifests|deploy)(\/|$)/.test(rel);
+    const inK8sDir = /(^|\/)(k8s|kubernetes|manifests|deploy)([-_][^/]+)?(\/|$)/.test(rel);
     const isYaml = base.endsWith(".yml") || base.endsWith(".yaml");
     return isYaml && inK8sDir;
   });
@@ -174,17 +174,21 @@ function ingestK8sService(
     }
   }
   result.portsByService[name] = uniqueNumbers(ports);
+  // Service objects publish ports for an existing workload. They should not
+  // invent extra application nodes such as frontend-external.
   if (!result.hints.some((hint) => hint.id === name)) {
     const classified = classifyImage(name);
-    result.hints.push({
-      id: name,
-      name,
-      role: classified.role === "unknown" ? "service" : classified.role,
-      ...(classified.datastoreKind ? { datastoreKind: classified.datastoreKind } : {}),
-      ...(classified.layer ? { layer: classified.layer } : {}),
-      ...(classified.queueKind ? { queueKind: classified.queueKind } : {}),
-      evidence,
-    });
+    if (classified.role === "datastore" || classified.role === "queue") {
+      result.hints.push({
+        id: name,
+        name,
+        role: classified.role,
+        ...(classified.datastoreKind ? { datastoreKind: classified.datastoreKind } : {}),
+        ...(classified.layer ? { layer: classified.layer } : {}),
+        ...(classified.queueKind ? { queueKind: classified.queueKind } : {}),
+        evidence,
+      });
+    }
   }
 }
 

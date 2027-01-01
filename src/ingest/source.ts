@@ -7,7 +7,7 @@ import { findPrismaProvider } from "./attribution.js";
 import { tagDatastoreAccess } from "./dataflow.js";
 import { extractObjectStoreCalls } from "./objectstore.js";
 import { appendAll } from "../util/append.js";
-import { hostFromUrl } from "../util/classify.js";
+import { hostFromUrl, portFromUrl } from "../util/classify.js";
 import { getMaxExtractBytes, LineIndex, readTextIfSource, relativePosix, walkFiles } from "../util/fs.js";
 
 const SOURCE_EXTENSIONS = new Set([
@@ -40,6 +40,7 @@ const QUEUE_PUBLISH_PATTERNS: RegExp[] = [
   /(?:producer|kafkaProducer|publisher)\.send\s*\(\s*\{[^}]*["']?topic["']?\s*:\s*["']([^"']+)["']/g,
   /\.send\s*\(\s*\{[^}]*["']?topic["']?\s*:\s*["']([^"']+)["']/g,
   /(?:publish|produce)\s*\(\s*["']([a-zA-Z0-9._-]+)["']/g,
+  /\.produce\s*\(\s*["']([a-zA-Z0-9._-]+)["']/g,
 ];
 
 const QUEUE_SUBSCRIBE_PATTERNS: RegExp[] = [
@@ -257,6 +258,9 @@ function extractHttpCalls(
         call.path = resolved.path;
         call.contract = `${call.method ?? "HTTP"} ${resolved.path}`;
       }
+      if (resolved.port !== undefined) {
+        call.port = resolved.port;
+      }
       calls.push(call);
     }
   }
@@ -301,10 +305,12 @@ function extractEnvUrlCalls(
         continue;
       }
       const line = lines.lineAt(match.index);
+      const port = portFromUrl(value);
       calls.push({
         fromServiceId: serviceId,
         protocol: protocolForEnv(envName, value),
         targetHint: host,
+        ...(port !== undefined ? { port } : {}),
         evidence: makeEvidence(file, line, lines.snippet(line), "source-env"),
       });
     }
@@ -312,11 +318,42 @@ function extractEnvUrlCalls(
   return calls;
 }
 
+const KAFKA_CLIENT = /\b(?:confluent_kafka|kafkajs|node-rdkafka|rdkafka|sarama|kafka-python|aiokafka|KafkaProducer|KafkaConsumer)\b/;
+
 function extractQueueCalls(serviceId: string, file: string, text: string, lines: LineIndex): RawCall[] {
   const calls: RawCall[] = [];
   collectTopicMatches(calls, serviceId, file, text, lines, QUEUE_PUBLISH_PATTERNS, "publish");
   collectTopicMatches(calls, serviceId, file, text, lines, QUEUE_SUBSCRIBE_PATTERNS, "subscribe");
+  if (calls.length === 0 && KAFKA_CLIENT.test(text)) {
+    const publishes = /\b(?:Producer|KafkaProducer|producer)\b/.test(text);
+    const subscribes = /\b(?:Consumer|KafkaConsumer|consumer)\b/.test(text);
+    const line = firstMatchLine(text, KAFKA_CLIENT, lines);
+    if (publishes) {
+      calls.push({
+        fromServiceId: serviceId,
+        protocol: "queue",
+        targetHint: "kafka",
+        contract: "publish:kafka",
+        evidence: makeEvidence(file, line, lines.snippet(line), "source-queue-publish"),
+      });
+    }
+    if (subscribes) {
+      calls.push({
+        fromServiceId: serviceId,
+        protocol: "queue",
+        targetHint: "kafka",
+        contract: "subscribe:kafka",
+        evidence: makeEvidence(file, line, lines.snippet(line), "source-queue-subscribe"),
+      });
+    }
+  }
   return calls;
+}
+
+function firstMatchLine(text: string, pattern: RegExp, lines: LineIndex): number {
+  const match = pattern.exec(text);
+  pattern.lastIndex = 0;
+  return match ? lines.lineAt(match.index) : 1;
 }
 
 function collectTopicMatches(
@@ -399,7 +436,7 @@ function extractDbCalls(
 function resolveTarget(
   rawTarget: string,
   env: Record<string, string>,
-): { host: string; path?: string } | undefined {
+): { host: string; path?: string; port?: number } | undefined {
   let candidate = rawTarget.trim();
   candidate = candidate.replace(/\$\{(?:process\.env\.)?([A-Z0-9_]+)\}/g, (_all, key: string) => env[key] ?? "");
   candidate = candidate.replace(/\{([A-Z0-9_]+)\}/g, (_all, key: string) => env[key] ?? `{${key}}`);
@@ -430,7 +467,11 @@ function resolveTarget(
     pathName = undefined;
   }
 
-  return pathName && pathName !== "/" ? { host, path: pathName } : { host };
+  const port = portFromUrl(candidate);
+  if (pathName && pathName !== "/") {
+    return port !== undefined ? { host, path: pathName, port } : { host, path: pathName };
+  }
+  return port !== undefined ? { host, port } : { host };
 }
 
 function isHttpEnvName(envName: string): boolean {

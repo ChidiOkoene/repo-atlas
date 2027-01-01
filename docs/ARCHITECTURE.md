@@ -42,7 +42,7 @@ workspace directory
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| CLI | `src/cli.ts` | Parse `sync`, `ingest`, `blast-radius`, `drift`, `export-html`, `mcp`, `pr-impact`, and `pr-comment`, call the pipeline, write files or print reports |
+| CLI | `src/cli.ts` | Parse first-run, `init`, `sync`, `ingest`, `blast-radius`, `drift`, `export-html`, `mcp`, `pr-impact`, and `pr-comment`, call the pipeline, write files or print reports |
 | Sync | `src/sync/` | Load `repo-atlas.yaml`, clone or fast-forward listed repos with argument-safe git, optionally chain ingest and HTML export |
 | Domain model | `src/domain/` | Shared types and stable IDs |
 | Ingestion | `src/ingest/` | Workspace discovery and deterministic extractors |

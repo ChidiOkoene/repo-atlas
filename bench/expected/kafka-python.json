@@ -1,0 +1,8 @@
+{
+  "services": ["python"],
+  "queues": ["kafka"],
+  "edges": [
+    { "from": "python", "to": "kafka", "kind": "queue-publish" },
+    { "from": "kafka", "to": "python", "kind": "queue-subscribe" }
+  ]
+}

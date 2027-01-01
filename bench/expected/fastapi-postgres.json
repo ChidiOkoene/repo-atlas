@@ -1,0 +1,8 @@
+{
+  "services": ["backend", "frontend"],
+  "datastores": ["postgres"],
+  "edges": [
+    { "from": "backend", "to": "db" },
+    { "from": "frontend", "to": "backend", "kind": "http" }
+  ]
+}

@@ -45,15 +45,23 @@ Extraction is static and heuristic. RepoAtlas reads source and config; it does n
 
 *Contracts tab from a vault built by ingesting both fictional fixtures together, so every protocol family is visible in one table. Evidence is `file:line` from the scanned workspace.*
 
-## 60-second quickstart
+## Quickstart
 
-Requirements: Node.js 20+ and npm. The package is not published to the public npm registry; run it from a clone.
+Requirements: Node.js 20+ and npm. The package is not published to the public npm registry; run it from a clone. Full first-run notes: [docs/QUICKSTART.md](docs/QUICKSTART.md).
 
 ```bash
 git clone https://github.com/ChidiOkoene/repo-atlas.git
 cd repo-atlas
 npm ci
 npm run build
+node dist/cli.js --workspace examples/harbor-market --out ./vault
+```
+
+`node dist/cli.js` with no command scans the current directory, writes `.repo-atlas/vault/atlas.html`, and prints a summary. `node dist/cli.js init` writes a commented `repo-atlas.yaml`. Supported stacks, config, limitations, and troubleshooting: [docs/STACKS.md](docs/STACKS.md), [docs/CONFIG.md](docs/CONFIG.md), [docs/LIMITATIONS.md](docs/LIMITATIONS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+The previous fixture commands still work:
+
+```bash
 node dist/cli.js ingest examples/harbor-market --out ./vault
 node dist/cli.js export-html ./vault
 ```
@@ -143,6 +151,8 @@ Pin `uses:` to a release tag or commit SHA when you adopt this in production. `g
 ## CLI reference
 
 ```text
+repo-atlas [--workspace <dir>] [--github <org-or-user>] [--token <token>]
+repo-atlas init [--workspace <dir>] [--github <org-or-user>] [--force]
 repo-atlas sync [--config <repo-atlas.yaml>] [--workspace <dir>] [--ingest] [--export-html] [--dry-run]
 repo-atlas ingest <workspace> --out <vault> [--force]
 repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]

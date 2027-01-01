@@ -5,7 +5,7 @@ import { extractGraphqlContracts } from "../extractors/graphql.js";
 import { extractGrpcClientCalls, extractProtobufContracts, type ProtoServiceRef } from "../extractors/protobuf.js";
 import { extractTerraform } from "../extractors/terraform.js";
 import { appendAll } from "../util/append.js";
-import { configureScan, pathExists, resetScanRuntime } from "../util/fs.js";
+import { configureScan, pathExists, readText, resetScanRuntime } from "../util/fs.js";
 import { findComposeFiles, parseComposeFile } from "./compose.js";
 import { discoverRepos, readWorkspaceConfig } from "./discover.js";
 import { findKubernetesFiles, parseKubernetesFile } from "./kubernetes.js";
@@ -43,6 +43,7 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
   const envByService: Record<string, Record<string, string>> = {};
   const dependsOn: IngestInventory["dependsOn"] = [];
   const portsByService: Record<string, number[]> = {};
+  let composeAliases: Record<string, string> = {};
 
   const composeRoots = [workspace, ...repos.map((repo) => repo.absPath)];
   for (const composeFile of await findComposeFiles(composeRoots)) {
@@ -53,6 +54,7 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
       mergeEnv(envByService, parsed.envByService);
       appendAll(dependsOn, parsed.dependsOn);
       mergePorts(portsByService, parsed.portsByService);
+      composeAliases = { ...composeAliases, ...parsed.aliases };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("compose-parse", `Failed to parse Compose file: ${message}`, composeFile));
@@ -85,6 +87,16 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     warnings.push(warning("terraform-parse", `Failed to parse Terraform files: ${message}`));
+  }
+
+  for (const repo of repos) {
+    const dotenv = await readDotEnv(repo.absPath);
+    if (Object.keys(dotenv).length === 0) {
+      continue;
+    }
+    for (const key of [repo.id, path.basename(repo.relPath), repo.name]) {
+      envByService[key] = { ...dotenv, ...(envByService[key] ?? {}) };
+    }
   }
 
   for (const [index, repo] of repos.entries()) {
@@ -165,8 +177,38 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
     portsByService,
     warnings,
     ...(config.overrides ? { overrides: config.overrides } : {}),
-    ...(config.aliases ? { aliases: config.aliases } : {}),
+    ...(config.aliases || Object.keys(composeAliases).length > 0
+      ? { aliases: { ...composeAliases, ...(config.aliases ?? {}) } }
+      : {}),
   };
+}
+
+async function readDotEnv(repoPath: string): Promise<Record<string, string>> {
+  const envPath = path.join(repoPath, ".env");
+  if (!(await pathExists(envPath))) {
+    return {};
+  }
+  const text = await readText(envPath);
+  const result: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (eq <= 0) {
+      continue;
+    }
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (key) {
+      result[key] = value;
+    }
+  }
+  return result;
 }
 
 function mergeHints(target: InfraNodeHint[], incoming: InfraNodeHint[]): void {
