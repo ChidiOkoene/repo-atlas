@@ -20,8 +20,10 @@ import { runMcpServer } from "./mcp/server.js";
 import { analyzePrImpact } from "./pr-impact/analyze.js";
 import { formatPrImpactMarkdown } from "./pr-impact/format.js";
 import { changedFilesFromGitRange, parseFilesFlag, readDiffFiles } from "./pr-impact/parse.js";
+import { runInit } from "./firstrun/init.js";
+import { runFirstRun } from "./firstrun/run.js";
 import { runSync } from "./sync/cli.js";
-import { isInside, sameFile } from "./util/fs.js";
+import { isInside, pathExists, sameFile } from "./util/fs.js";
 import { writeVault } from "./vault/render.js";
 
 export interface CliIo {
@@ -39,12 +41,18 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   const command = args[0];
 
   try {
-    if (!command || command === "--help" || command === "-h") {
+    if (command === "--help" || command === "-h") {
       io.stdout.write(helpText());
       return 0;
     }
 
+    if (!command || command.startsWith("-") || (await looksLikeWorkspacePath(command))) {
+      return await runDefault(args, io);
+    }
+
     switch (command) {
+      case "init":
+        return await runInitCommand(args.slice(1), io);
       case "sync":
         return await runSync(args.slice(1), io, runCli);
       case "ingest":
@@ -716,10 +724,135 @@ function positionalArgs(args: string[]): string[] {
   return positional;
 }
 
+async function looksLikeWorkspacePath(command: string): Promise<boolean> {
+  if (command === "." || command === ".." || command.startsWith("./") || command.startsWith("../") || path.isAbsolute(command)) {
+    return true;
+  }
+  return pathExists(path.resolve(command));
+}
+
+async function runDefault(args: string[], io: CliIo): Promise<number> {
+  const parsed = parseFirstRunArgs(args, false);
+  if (!parsed.ok) {
+    io.stderr.write(`${parsed.error}\n`);
+    return 1;
+  }
+  return await runFirstRun(
+    {
+      cwd: process.cwd(),
+      html: parsed.html,
+      ...(parsed.workspace ? { workspace: parsed.workspace } : {}),
+      ...(parsed.out ? { out: parsed.out } : {}),
+      ...(parsed.github ? { github: parsed.github } : {}),
+      ...(parsed.token ? { token: parsed.token } : {}),
+    },
+    io,
+  );
+}
+
+async function runInitCommand(args: string[], io: CliIo): Promise<number> {
+  if (args.includes("--help") || args.includes("-h")) {
+    io.stdout.write(helpText());
+    return 0;
+  }
+  const parsed = parseFirstRunArgs(args, true);
+  if (!parsed.ok) {
+    io.stderr.write(`${parsed.error}\n`);
+    return 1;
+  }
+  return await runInit(
+    {
+      cwd: process.cwd(),
+      force: parsed.force,
+      ...(parsed.workspace ? { workspace: parsed.workspace } : {}),
+      ...(parsed.github ? { github: parsed.github } : {}),
+      ...(parsed.token ? { token: parsed.token } : {}),
+    },
+    io,
+  );
+}
+
+function parseFirstRunArgs(
+  args: string[],
+  init: boolean,
+):
+  | { ok: true; workspace?: string; out?: string; github?: string; token?: string; html: boolean; force: boolean }
+  | { ok: false; error: string } {
+  let workspace: string | undefined;
+  let out: string | undefined;
+  let github: string | undefined;
+  let token: string | undefined;
+  let html = true;
+  let force = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg === "--no-html") {
+      html = false;
+      continue;
+    }
+    if (arg === "--force") {
+      force = true;
+      continue;
+    }
+    if (arg === "--workspace" || arg === "--out" || arg === "--github" || arg === "--token") {
+      const value = args[i + 1];
+      if (!value || value.startsWith("-")) {
+        return { ok: false, error: `Missing value for ${arg}` };
+      }
+      if (arg === "--workspace") workspace = value;
+      if (arg === "--out") out = value;
+      if (arg === "--github") github = value;
+      if (arg === "--token") token = value;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--workspace=")) {
+      workspace = arg.slice("--workspace=".length);
+      continue;
+    }
+    if (arg.startsWith("--out=")) {
+      out = arg.slice("--out=".length);
+      continue;
+    }
+    if (arg.startsWith("--github=")) {
+      github = arg.slice("--github=".length);
+      continue;
+    }
+    if (arg.startsWith("--token=")) {
+      token = arg.slice("--token=".length);
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      return { ok: false, error: `Unknown flag: ${arg}` };
+    }
+    if (workspace) {
+      return { ok: false, error: `Unexpected argument: ${arg}` };
+    }
+    workspace = arg;
+  }
+
+  if (init && out) {
+    return { ok: false, error: "init does not take --out; vault paths are written into repo-atlas.yaml" };
+  }
+
+  return {
+    ok: true,
+    html,
+    force,
+    ...(workspace ? { workspace } : {}),
+    ...(out ? { out } : {}),
+    ...(github ? { github } : {}),
+    ...(token ? { token } : {}),
+  };
+}
+
 function helpText(): string {
   return `RepoAtlas — firm-level multi-repo architecture vault
 
 Usage:
+  repo-atlas [--workspace <dir>] [--out <dir>] [--github <org-or-user>] [--token <token>] [--no-html]
+  repo-atlas init [--workspace <dir>] [--github <org-or-user>] [--token <token>] [--force]
   repo-atlas sync [--config <repo-atlas.yaml>] [--workspace <dir>] [--out <dir>] [--vault <dir>] [--html <file.html>] [--only name1,name2] [--concurrency <n>] [--dry-run] [--ingest] [--export-html] [--json]
   repo-atlas ingest <workspace> --out <vault> [--force]
   repo-atlas blast-radius <graph> <service> [--json] [--files path1,path2]
@@ -730,6 +863,8 @@ Usage:
   repo-atlas pr-impact <atlas-graph.json> (--files <f1,f2,...> | --diff <patch-file> | --git-range <base..head> [--repo-root <dir>]) [--json] [--markdown] [--out <file>]
   repo-atlas pr-comment [--graph <atlas-graph.json>] [--workspace <dir>] [--base-ref <ref>] [--head-ref <ref>] [--previous-graph <atlas-graph.json>] [--fail-on-risk high|medium] [--comment-mode sticky|new|none] [--out <file>]
   repo-atlas --help
+
+With no command, RepoAtlas detects a single repo, monorepo, or folder of repos in the current directory, writes .repo-atlas/vault, and prints a summary. GitHub org/user scans need --github and a token.
 `;
 }
 

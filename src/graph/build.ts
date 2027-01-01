@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   AtlasGraph,
   DatastoreNode,
@@ -82,7 +83,13 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
     const node = serviceFromRepo(repo, allocated.id, allocated.folder, inventory);
     services.set(allocated.id, node);
     repoIdToNode.set(repo.id, allocated.id);
-    registerAliases(aliasToNode, allocated.id, [repo.id, repo.name, slug(repo.name), allocated.folder]);
+    registerAliases(aliasToNode, allocated.id, [
+      repo.id,
+      repo.name,
+      slug(repo.name),
+      allocated.folder,
+      path.basename(repo.relPath === "." ? repo.id : repo.relPath),
+    ]);
   }
 
   for (const [host, serviceName] of Object.entries(inventory.aliases ?? {})) {
@@ -216,6 +223,7 @@ export function buildGraph(inventory: IngestInventory): AtlasGraph {
       externalIds,
       warnings,
       state,
+      inventory.portsByService,
     );
   }
 
@@ -333,6 +341,7 @@ function applyCall(
   externalIds: UniqueIdAllocator,
   warnings: AtlasGraph["warnings"],
   state: GraphBuildState,
+  portsByService: Record<string, number[]>,
 ): void {
   const from = repoIdToNode.get(call.fromServiceId) ?? resolveAlias(aliasToNode, call.fromServiceId);
   if (!from || !services.has(from)) {
@@ -426,6 +435,13 @@ function applyCall(
   }
 
   if (LOCAL_HOSTS.has(call.targetHint.toLowerCase())) {
+    const mapped = serviceForPublishedPort(services, portsByService, call.port);
+    if (!mapped || mapped === from) {
+      return;
+    }
+    addEdge(edges, from, mapped, call.protocol === "grpc" ? "grpc" : "http", call.contract, call.evidence, {
+      ...(call.confidence !== undefined ? { confidence: call.confidence } : {}),
+    }, state);
     return;
   }
 
@@ -1270,6 +1286,27 @@ function warnIfGraphTooLarge(graph: AtlasGraph): void {
   graph.warnings.push(
     warning("graph-too-large", `Serialized graph has ${graph.edges.length} edges; top pairs by evidenceCount: ${top}`),
   );
+}
+
+function serviceForPublishedPort(
+  services: Map<string, ServiceNode>,
+  portsByService: Record<string, number[]>,
+  port: number | undefined,
+): string | undefined {
+  if (port === undefined) {
+    return undefined;
+  }
+  const matches = [...services.values()].filter((service) => {
+    const ports = [
+      ...service.ports,
+      ...(portsByService[service.name] ?? []),
+      ...(portsByService[service.folderName] ?? []),
+      ...(portsByService[service.repoPath] ?? []),
+      ...(portsByService[path.basename(service.repoPath || service.folderName)] ?? []),
+    ];
+    return ports.includes(port);
+  });
+  return matches.length === 1 ? matches[0]?.id : undefined;
 }
 
 function edgeKindForTarget(target: string): Edge["kind"] {

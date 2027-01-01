@@ -10,6 +10,7 @@ export interface ComposeParseResult {
   envByService: Record<string, Record<string, string>>;
   dependsOn: Array<{ from: string; to: string; evidence: Evidence }>;
   portsByService: Record<string, number[]>;
+  aliases: Record<string, string>;
   evidence: Evidence[];
   warnings: IngestWarning[];
 }
@@ -19,6 +20,10 @@ const COMPOSE_NAMES = [
   "docker-compose.yaml",
   "compose.yml",
   "compose.yaml",
+  "docker-compose.override.yml",
+  "docker-compose.override.yaml",
+  "compose.override.yml",
+  "compose.override.yaml",
 ];
 
 export async function findComposeFiles(roots: string[]): Promise<string[]> {
@@ -47,6 +52,7 @@ export async function parseComposeFile(
     envByService: {},
     dependsOn: [],
     portsByService: {},
+    aliases: {},
     evidence: [],
     warnings: [],
   };
@@ -108,6 +114,13 @@ export async function parseComposeFile(
 
     result.envByService[serviceName] = envMap(spec.environment);
     result.portsByService[serviceName] = parsePorts(spec.ports);
+    const buildContext = composeBuildContext(spec.build);
+    if (buildContext) {
+      const folder = buildContext.replace(/^\.\//, "").replace(/\/+$/, "");
+      if (folder && folder !== "." && folder !== serviceName) {
+        result.aliases[serviceName] = folder;
+      }
+    }
 
     for (const dep of parseDependsOn(spec.depends_on)) {
       const depLine = findDependsOnLine(text, block, dep) ?? line;
@@ -144,6 +157,15 @@ export async function parseComposeFile(
   return result;
 }
 
+function composeBuildContext(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) {
+    return value.trim();
+  }
+  const rec = asRecord(value);
+  const context = rec ? asString(rec.context) : undefined;
+  return context?.trim() || undefined;
+}
+
 function parseDependsOn(value: unknown): string[] {
   if (Array.isArray(value)) {
     return asStringArray(value);
@@ -164,11 +186,12 @@ function parsePorts(value: unknown): number[] {
     }
     if (typeof item === "string") {
       const parts = item.split(":");
-      const hostOrContainer = parts[parts.length - 1] ?? item;
-      const numeric = hostOrContainer.split("/")[0];
-      const parsed = asNumber(numeric);
-      if (parsed !== undefined) {
-        ports.push(parsed);
+      for (const part of parts) {
+        const numeric = part.split("/")[0];
+        const parsed = asNumber(numeric);
+        if (parsed !== undefined) {
+          ports.push(parsed);
+        }
       }
       continue;
     }

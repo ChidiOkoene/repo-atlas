@@ -5,5 +5,8 @@ coverage/
 .DS_Store
 .atlas-out/
 tmp/
+.repo-atlas/
+bench/.clones/
+bench/.out/
 .vscode/
 .idea/

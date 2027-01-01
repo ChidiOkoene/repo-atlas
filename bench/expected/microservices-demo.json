@@ -1,0 +1,27 @@
+{
+  "services": [
+    "adservice",
+    "cartservice",
+    "checkoutservice",
+    "currencyservice",
+    "emailservice",
+    "frontend",
+    "loadgenerator",
+    "paymentservice",
+    "productcatalogservice",
+    "recommendationservice",
+    "shippingservice",
+    "shoppingassistantservice"
+  ],
+  "datastores": ["redis"],
+  "edges": [
+    { "from": "frontend", "to": "productcatalogservice" },
+    { "from": "frontend", "to": "cartservice" },
+    { "from": "frontend", "to": "currencyservice" },
+    { "from": "frontend", "to": "checkoutservice" },
+    { "from": "checkoutservice", "to": "paymentservice" },
+    { "from": "checkoutservice", "to": "shippingservice" },
+    { "from": "cartservice", "to": "redis", "kind": "db-access" },
+    { "from": "recommendationservice", "to": "productcatalogservice" }
+  ]
+}

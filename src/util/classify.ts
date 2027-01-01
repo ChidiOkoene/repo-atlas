@@ -110,13 +110,37 @@ export function hostFromUrl(value: string): string | undefined {
   try {
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
       const url = new URL(trimmed);
-      return url.hostname;
+      return url.hostname || undefined;
     }
   } catch {
     return undefined;
   }
-  const hostPort = trimmed.match(/^([a-zA-Z0-9._-]+)(?::\d+)?(?:\/|$)/);
+  // Require host:port so bare env values such as POSTGRES_DB=app are not treated as hosts.
+  const hostPort = trimmed.match(/^([a-zA-Z0-9._-]+):(\d+)(?:\/.*)?$/);
   return hostPort?.[1];
+}
+
+export function portFromUrl(value: string): number | undefined {
+  const trimmed = value.trim().replace(/^['"]|['"]$/g, "");
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+      const url = new URL(trimmed);
+      if (url.port) {
+        return Number(url.port);
+      }
+      if (url.protocol === "https:") {
+        return 443;
+      }
+      if (url.protocol === "http:") {
+        return 80;
+      }
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  const hostPort = trimmed.match(/^[a-zA-Z0-9._-]+:(\d+)(?:\/.*)?$/);
+  return hostPort?.[1] ? Number(hostPort[1]) : undefined;
 }
 
 export function hostnameAliases(hostname: string): string[] {

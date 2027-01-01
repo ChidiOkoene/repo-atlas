@@ -68,8 +68,8 @@ export function parseRepoAtlasConfig(value: unknown, configPath: string): RepoAt
   const vault = rec.vault === undefined ? undefined : resolveConfigPathValue(requireString(rec.vault, "vault"), configDir, "vault");
   const html = rec.html === undefined ? undefined : resolveConfigPathValue(requireString(rec.html, "html"), configDir, "html");
 
-  if (!Array.isArray(rec.repos) || rec.repos.length === 0) {
-    throw new Error(`Config ${configPath} must include a non-empty repos array`);
+  if (!Array.isArray(rec.repos)) {
+    throw new Error(`Config ${configPath} must include a repos array`);
   }
 
   const repos: RepoAtlasRepoConfig[] = [];

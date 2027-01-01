@@ -294,6 +294,7 @@ export interface RawCall {
   targetHint: string;
   method?: string;
   path?: string;
+  port?: number;
   contract?: string;
   access?: "read" | "write";
   resource?: string;

@@ -1,0 +1,5 @@
+{
+  "services": ["nextjs"],
+  "datastores": ["postgres"],
+  "edges": [{ "from": "nextjs", "to": "postgres", "kind": "db-access" }]
+}
