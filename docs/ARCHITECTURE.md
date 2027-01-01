@@ -55,7 +55,7 @@ workspace directory
 | PR impact | `src/pr-impact/` | Map changed files or a diff onto services and downstream consumers |
 | GitHub Action | `action.yml`, `src/github-action/` | Sticky PR comments, drift summary, risk outputs, and fail-on-risk checks |
 | Vault renderer | `src/vault/` | Mermaid diagrams and Markdown vault pages |
-| HTML exporter | `src/export/` | Self-contained Atlas Explorer with XSS-safe embedded vault data |
+| HTML exporter | `src/export/` | Self-contained Atlas Explorer with XSS-safe embedded vault data, ELK layout, offline fonts, and an EPL-2.0 notice for elkjs |
 
 The public library surface is `src/index.ts`. The CLI is a thin adapter over that surface.
 

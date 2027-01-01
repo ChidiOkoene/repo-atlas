@@ -1,0 +1,11 @@
+openapi: 3.0.3
+info:
+  title: Northstar Catalog
+  version: 1.0.0
+paths:
+  /v1/items/{sku}:
+    get:
+      operationId: getItem
+      responses:
+        "200":
+          description: ok

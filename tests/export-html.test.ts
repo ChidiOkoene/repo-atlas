@@ -298,7 +298,8 @@ describe("export-html", () => {
     expect(html).toContain('data-protocol="graphql"');
     expect(html).toContain('<option value="grpc">gRPC</option>');
     expect(html).toContain('<option value="graphql">GraphQL</option>');
-    expect(html).toContain("Math.max(0.2, Math.min(1.45, fit))");
+    expect(html).toContain("var readable = 12 / 14;");
+    expect(html).toContain('id="legend"');
     assertNoExternalAssets(html);
 
     const payload = extractPayload(html) as { graph: AtlasGraph };
