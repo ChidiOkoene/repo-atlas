@@ -12,6 +12,7 @@
     "action.yml",
     "README.md",
     "LICENSE",
+    "NOTICE.md",
     "docs"
   ],
   "engines": {

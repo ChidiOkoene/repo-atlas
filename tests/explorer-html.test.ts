@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { AtlasGraph, Edge, ServiceNode } from "../src/domain/types.js";
 import { renderAtlasHtml } from "../src/export/html.js";
 import type { ExportSource } from "../src/export/load.js";
-import { ingestFixture } from "./helpers.js";
+import { ingestFixture, ingestWorkspaceFixture, repoRoot } from "./helpers.js";
 import { loadExportSource } from "../src/export/load.js";
 
 function emptyGraph(overrides: Partial<AtlasGraph> = {}): AtlasGraph {
@@ -93,7 +93,22 @@ describe("explorer html builder", () => {
     expect(html).toContain("data-layer=\"ingestion\"");
     expect(html).toContain("direction");
     expect(html).toContain("Simple Icons");
+    expect(html).toContain('var LAYER_ORDER = ["external", "serving", "processing", "ingestion", "storage"]');
+    expect(html).toContain("mergeBundledEdges");
+    expect(html).toContain("Eclipse Public License 2.0");
+    expect(html).toContain("https://github.com/kieler/elkjs/releases/tag/0.12.2");
     expect(Buffer.byteLength(html, "utf8")).toBeLessThan(1.5 * 1024 * 1024);
+  });
+
+  it("groups a multi-service repo into a compound domain key", async () => {
+    const { graph, vaultDir } = await ingestWorkspaceFixture(path.join(repoRoot, "examples", "northstar"));
+    const html = renderAtlasHtml(await loadExportSource({ vaultDir }));
+    expect(graph.services.map((service) => service.repoPath).sort()).toEqual([
+      "services/catalog",
+      "services/checkout",
+    ]);
+    expect(html).toContain("compoundDomain");
+    expect(html).toContain("Northstar");
   });
 
   it("handles an empty graph", () => {

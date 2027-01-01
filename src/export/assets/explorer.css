@@ -159,9 +159,10 @@ th { color: var(--muted); font-weight: 600; background: var(--bg-soft); position
 .markdown code { background: var(--bg-soft); padding: 1px 5px; border-radius: 5px; }
 .markdown pre code { background: transparent; padding: 0; }
 .markdown a { color: var(--accent-2); }
-.node-label { font-size: 12px; font-weight: 600; fill: var(--text); pointer-events: none; font-family: var(--font); }
+.node-label { font-size: 14px; font-weight: 600; fill: var(--text); pointer-events: none; font-family: var(--font); }
 .node-kind { font-size: 9px; fill: var(--muted); pointer-events: none; letter-spacing: 0.06em; text-transform: uppercase; font-family: var(--font); }
 .edge-label { font-size: 10px; fill: var(--muted); pointer-events: none; font-family: var(--font); }
+.edge-badge { pointer-events: none; }
 .lane-label { font-size: 11px; fill: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600; font-family: var(--font); }
 .repo-label { font-size: 11px; fill: var(--muted); font-weight: 600; font-family: var(--font); }
 .empty { color: var(--muted); padding: 24px 4px; }

@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var LAYER_ORDER = ["ingestion", "processing", "storage", "serving", "external"];
+  var LAYER_ORDER = ["external", "serving", "processing", "ingestion", "storage"];
   var NODE_SIZE = {
     service: { w: 176, h: 58 },
     datastore: { w: 158, h: 68 },
@@ -248,6 +248,56 @@
     return visible.map(function (n) { return n.id; }).join(",") + "|" + edges.map(function (e) { return e.id; }).join(",");
   }
 
+  function mergeBundledEdges(edges) {
+    var groups = {};
+    var order = [];
+    edges.forEach(function (edge) {
+      var key = edge.from + "\0" + edge.to + "\0" + (edge.kind || "");
+      if (!groups[key]) {
+        groups[key] = {
+          id: "bundle:" + edge.from + ">" + edge.to + ":" + (edge.kind || "edge"),
+          from: edge.from,
+          to: edge.to,
+          kind: edge.kind,
+          direction: edge.direction,
+          inferred: !!edge.inferred,
+          confidence: edge.confidence,
+          members: []
+        };
+        order.push(key);
+      }
+      var group = groups[key];
+      group.members.push(edge);
+      if (edge.direction === "unknown") group.direction = "unknown";
+      if (edge.inferred) group.inferred = true;
+      if (typeof edge.confidence === "number") {
+        group.confidence = group.confidence == null ? edge.confidence : Math.min(group.confidence, edge.confidence);
+      }
+    });
+    return order.map(function (key) {
+      var group = groups[key];
+      group.count = group.members.length;
+      group.resourceCount = group.members.reduce(function (sum, edge) {
+        return sum + (edge.resourceCount || (edge.resources && edge.resources.length) || (edge.resource ? 1 : 0));
+      }, 0);
+      group.evidence = [];
+      group.members.forEach(function (edge) {
+        (edge.evidence || []).forEach(function (item) { group.evidence.push(item); });
+      });
+      group.evidenceCount = group.members.reduce(function (sum, edge) {
+        return sum + (edge.evidenceCount || (edge.evidence || []).length);
+      }, 0);
+      return group;
+    });
+  }
+
+  function compoundDomain(node) {
+    if (!node || node.kind !== "service" || !node.repo) return null;
+    var repo = String(node.repo).replace(/\\/g, "/");
+    var slash = repo.indexOf("/");
+    return slash > 0 ? repo.slice(0, slash) : repo;
+  }
+
   function elkNodeFor(node) {
     var size = NODE_SIZE[node.kind] || NODE_SIZE.service;
     return {
@@ -261,27 +311,30 @@
   }
 
   function buildElkGraph(visible, edges) {
-    var repoCounts = {};
+    var domainCounts = {};
     visible.forEach(function (node) {
-      if (node.kind === "service" && node.repo) repoCounts[node.repo] = (repoCounts[node.repo] || 0) + 1;
+      var domain = compoundDomain(node);
+      if (domain) domainCounts[domain] = (domainCounts[domain] || 0) + 1;
     });
     var grouped = {};
     var children = [];
     visible.forEach(function (node) {
-      if (node.kind === "service" && node.repo && repoCounts[node.repo] > 1) {
-        if (!grouped[node.repo]) {
-          grouped[node.repo] = {
-            id: "repo:" + node.repo,
-            labels: [{ text: node.repo }],
+      var domain = compoundDomain(node);
+      if (domain && domainCounts[domain] > 1) {
+        var groupId = domain + "::" + (node.layer || "processing");
+        if (!grouped[groupId]) {
+          grouped[groupId] = {
+            id: "repo:" + groupId,
+            labels: [{ text: domain }],
             layoutOptions: {
               "elk.padding": "[top=28,left=14,bottom=14,right=14]",
               "org.eclipse.elk.partitioning.partition": String(layerOrder(node.layer) + 1)
             },
             children: []
           };
-          children.push(grouped[node.repo]);
+          children.push(grouped[groupId]);
         }
-        grouped[node.repo].children.push(elkNodeFor(node));
+        grouped[groupId].children.push(elkNodeFor(node));
       } else {
         children.push(elkNodeFor(node));
       }
@@ -295,10 +348,11 @@
         "elk.edgeRouting": "ORTHOGONAL",
         "elk.hierarchyHandling": "INCLUDE_CHILDREN",
         "org.eclipse.elk.partitioning.activate": "true",
-        "elk.layered.spacing.nodeNodeBetweenLayers": large ? "36" : "52",
-        "elk.spacing.nodeNode": large ? "18" : "28",
+        "elk.layered.spacing.nodeNodeBetweenLayers": large ? "22" : "28",
+        "elk.spacing.nodeNode": large ? "16" : "24",
+        "elk.layered.mergeEdges": "true",
         "elk.layered.thoroughness": large ? "3" : "7",
-        "elk.padding": "[top=36,left=28,bottom=28,right=28]",
+        "elk.padding": "[top=36,left=78,bottom=28,right=28]",
         "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX"
       },
       children: children,
@@ -318,18 +372,21 @@
     });
     var width = 0;
     var height = 0;
+    var visualRank = 0;
     LAYER_ORDER.forEach(function (layer, rank) {
       var group = rows[rank] || [];
+      if (!group.length) return;
       group.forEach(function (node, index) {
         var size = NODE_SIZE[node.kind] || NODE_SIZE.service;
         var col = index % 8;
         var row = Math.floor(index / 8);
         var x = 36 + col * (size.w + 36);
-        var y = 48 + rank * 168 + row * (size.h + 24);
+        var y = 48 + visualRank * 168 + row * (size.h + 24);
         positions[node.id] = { x: x, y: y, w: size.w, h: size.h };
         width = Math.max(width, x + size.w + 36);
         height = Math.max(height, y + size.h + 36);
       });
+      visualRank += 1;
     });
     return {
       positions: positions,
@@ -351,7 +408,7 @@
         if (String(node.id).indexOf("repo:") === 0) {
           compounds.push({
             id: node.id,
-            name: (node.labels && node.labels[0] && node.labels[0].text) || String(node.id).slice(5),
+            name: (node.labels && node.labels[0] && node.labels[0].text) || String(node.id).slice(5).split("::")[0],
             x: x, y: y, w: node.width || 0, h: node.height || 0
           });
         } else if (nodeById[node.id]) {
@@ -362,11 +419,27 @@
     }
     walk(laid, 0, 0);
     var edgeMap = {};
-    function collect(node) {
-      (node.edges || []).forEach(function (edge) { edgeMap[edge.id] = edge; });
-      (node.children || []).forEach(collect);
+    function shiftPoint(point, ox, oy) {
+      return point ? { x: (point.x || 0) + ox, y: (point.y || 0) + oy } : point;
     }
-    collect(laid);
+    function collect(node, ox, oy) {
+      (node.edges || []).forEach(function (edge) {
+        edgeMap[edge.id] = {
+          id: edge.id,
+          sections: (edge.sections || []).map(function (section) {
+            return {
+              startPoint: shiftPoint(section.startPoint, ox, oy),
+              endPoint: shiftPoint(section.endPoint, ox, oy),
+              bendPoints: (section.bendPoints || []).map(function (point) { return shiftPoint(point, ox, oy); })
+            };
+          })
+        };
+      });
+      (node.children || []).forEach(function (child) {
+        collect(child, ox + (child.x || 0), oy + (child.y || 0));
+      });
+    }
+    collect(laid, 0, 0);
     return {
       positions: positions,
       compounds: compounds,
@@ -396,7 +469,7 @@
 
   function requestLayout() {
     var visible = visibleNodes();
-    var edges = visibleEdges(visible);
+    var edges = mergeBundledEdges(visibleEdges(visible));
     var key = layoutCacheKey(visible, edges);
     if (state.layout && state.layoutKey === key) {
       paintGraph();
@@ -412,7 +485,7 @@
     state.layingOut = true;
     var elkGraph = buildElkGraph(visible, edges);
     var finish = function (laid) {
-      state.layout = laid;
+      state.layout = bandsFollowLayerOrder(laid, visible) ? laid : fallbackLayout(visible);
       state.layoutKey = key;
       state.layingOut = false;
       setLayoutStatus("");
@@ -435,6 +508,27 @@
     }
   }
 
+  function bandsFollowLayerOrder(layout, visible) {
+    var centers = {};
+    var counts = {};
+    visible.forEach(function (node) {
+      var pos = layout.positions[node.id];
+      if (!pos) return;
+      var layer = node.layer || "processing";
+      centers[layer] = (centers[layer] || 0) + pos.y + pos.h / 2;
+      counts[layer] = (counts[layer] || 0) + 1;
+    });
+    var previous = -Infinity;
+    for (var i = 0; i < LAYER_ORDER.length; i++) {
+      var layer = LAYER_ORDER[i];
+      if (!counts[layer]) continue;
+      var center = centers[layer] / counts[layer];
+      if (center + 8 < previous) return false;
+      previous = center;
+    }
+    return true;
+  }
+
   function setLayoutStatus(text) {
     var elStatus = document.getElementById("layout-status");
     if (!elStatus) return;
@@ -446,21 +540,50 @@
     setText(elStatus, text);
   }
 
+  function contentBounds(layout) {
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    function include(x, y, w, h) {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + w);
+      maxY = Math.max(maxY, y + h);
+    }
+    Object.keys(layout.positions || {}).forEach(function (id) {
+      var pos = layout.positions[id];
+      include(pos.x, pos.y, pos.w, pos.h);
+    });
+    (layout.compounds || []).forEach(function (compound) {
+      include(compound.x, compound.y, compound.w, compound.h);
+    });
+    (layout.lanes || []).forEach(function (lane) {
+      include(0, lane.y, 72, lane.h);
+    });
+    if (!isFinite(minX)) return { x: 0, y: 0, w: layout.width || 320, h: layout.height || 240 };
+    return { x: minX - 8, y: minY - 8, w: Math.max(1, maxX - minX + 16), h: Math.max(1, maxY - minY + 16) };
+  }
+
   function fitView() {
     var svg = document.getElementById("graph-svg");
     var layout = state.layout;
     if (!svg || !layout) return;
     var rect = svg.getBoundingClientRect();
-    var pad = 36;
     var width = Math.max(rect.width, 320);
     var height = Math.max(rect.height, 240);
-    var contentH = layout.height + 96;
-    var scaleX = (width - pad * 2) / Math.max(layout.width, 1);
-    var scaleY = (height - pad * 2) / Math.max(contentH, 1);
+    var bounds = contentBounds(layout);
+    var padX = 20;
+    var padRight = 200;
+    var padTop = 12;
+    var padBottom = 52;
+    var scaleX = (width - padX - padRight) / Math.max(bounds.w, 1);
+    var scaleY = (height - padTop - padBottom) / Math.max(bounds.h, 1);
     var fit = Math.min(scaleX, scaleY);
-    state.scale = Math.max(0.2, Math.min(1.45, fit));
-    state.panX = Math.max(pad, (width - layout.width * state.scale) / 2);
-    state.panY = Math.max(pad, (height - contentH * state.scale) / 2);
+    var readable = 12 / 14;
+    state.scale = fit >= readable ? Math.min(1.7, fit) : Math.max(0.28, fit);
+    state.panX = padX + (width - padX - padRight - bounds.w * state.scale) / 2 - bounds.x * state.scale;
+    state.panY = padTop + (height - padTop - padBottom - bounds.h * state.scale) / 2 - bounds.y * state.scale;
     state.needsFit = false;
   }
 
@@ -673,22 +796,45 @@
     });
   }
 
-  function edgePath(laidEdge, from, to) {
+  function edgePoints(laidEdge, from, to) {
+    var points = [];
     if (laidEdge && laidEdge.sections && laidEdge.sections.length) {
-      return laidEdge.sections.map(function (section) {
-        var points = [section.startPoint].concat(section.bendPoints || []).concat([section.endPoint]);
-        return points.map(function (point, index) {
-          return (index === 0 ? "M " : "L ") + point.x + " " + point.y;
-        }).join(" ");
-      }).join(" ");
+      laidEdge.sections.forEach(function (section) {
+        points.push(section.startPoint);
+        (section.bendPoints || []).forEach(function (point) { points.push(point); });
+        points.push(section.endPoint);
+      });
     }
-    if (!from || !to) return "";
+    if (points.length && from && to && edgeTouchesNode(points[0], from) && edgeTouchesNode(points[points.length - 1], to)) {
+      return points;
+    }
+    if (!from || !to) return points;
+    var down = from.y + from.h <= to.y + 4;
     var x1 = from.x + from.w / 2;
-    var y1 = from.y + from.h;
+    var y1 = down ? from.y + from.h : from.y;
     var x2 = to.x + to.w / 2;
-    var y2 = to.y;
+    var y2 = down ? to.y : to.y + to.h;
     var mid = (y1 + y2) / 2;
-    return "M " + x1 + " " + y1 + " L " + x1 + " " + mid + " L " + x2 + " " + mid + " L " + x2 + " " + y2;
+    return [{ x: x1, y: y1 }, { x: x1, y: mid }, { x: x2, y: mid }, { x: x2, y: y2 }];
+  }
+
+  function edgeTouchesNode(point, node) {
+    if (!point || !node) return false;
+    return point.x >= node.x - 18 && point.x <= node.x + node.w + 18 && point.y >= node.y - 18 && point.y <= node.y + node.h + 18;
+  }
+
+  function edgePath(laidEdge, from, to) {
+    var points = edgePoints(laidEdge, from, to);
+    if (!points.length) return "";
+    return points.map(function (point, index) {
+      return (index === 0 ? "M " : "L ") + point.x + " " + point.y;
+    }).join(" ");
+  }
+
+  function edgeMidpoint(laidEdge, from, to) {
+    var points = edgePoints(laidEdge, from, to);
+    if (!points.length) return null;
+    return points[Math.floor(points.length / 2)];
   }
 
   function edgeStyle(edge) {
@@ -714,7 +860,7 @@
     if (!svg || !state.layout) return;
     clear(svg);
     var visible = visibleNodes();
-    var edges = visibleEdges(visible);
+    var edges = mergeBundledEdges(visibleEdges(visible));
     var layout = state.layout;
     var marks = focusSets();
     var empty = document.getElementById("empty-canvas");
@@ -740,7 +886,7 @@
         x: "0", y: String(lane.y), width: String(Math.max(layout.width, 320)), height: String(lane.h),
         fill: "var(--band)", rx: "10"
       }));
-      var label = svgEl("text", { class: "lane-label", x: "12", y: String(lane.y + 14) });
+      var label = svgEl("text", { class: "lane-label", x: "10", y: String(lane.y + 16) });
       label.textContent = lane.layer;
       root.appendChild(label);
     });
@@ -789,6 +935,22 @@
         renderInspector();
       });
       root.appendChild(path);
+      if (edge.count > 1) {
+        var mid = edgeMidpoint(layout.edges[edge.id], layout.positions[edge.from], layout.positions[edge.to]);
+        if (mid) {
+          var badge = svgEl("g", { class: "edge-badge", transform: "translate(" + (mid.x + 16) + " " + mid.y + ")" });
+          badge.appendChild(svgEl("rect", {
+            x: "-11", y: "-8", width: "22", height: "16", rx: "8",
+            fill: "var(--bg-elev)", stroke: style.stroke, "stroke-width": "1"
+          }));
+          var countLabel = svgEl("text", {
+            class: "edge-label", x: "0", y: "4", "text-anchor": "middle", fill: "var(--text)"
+          });
+          countLabel.textContent = String(edge.count);
+          badge.appendChild(countLabel);
+          root.appendChild(badge);
+        }
+      }
     });
 
     visible.forEach(function (node) {
@@ -894,6 +1056,9 @@
     clear(pane);
     if (state.selectedEdgeId) {
       var edge = (graph.edges || []).filter(function (item) { return item.id === state.selectedEdgeId; })[0];
+      if (!edge) {
+        edge = mergeBundledEdges(graph.edges || []).filter(function (item) { return item.id === state.selectedEdgeId; })[0];
+      }
       if (edge) {
         renderEdgeInspector(pane, edge);
         return;
@@ -923,18 +1088,20 @@
     if (selected.kind === "datastore") addKv(dl, "Store", selected.raw.datastoreKind || "—");
     if (selected.kind === "queue") addKv(dl, "Broker", selected.raw.queueKind || "—");
     var related = (graph.edges || []).filter(function (edge) { return edge.from === selected.id || edge.to === selected.id; });
-    addKv(dl, "Edges", String(related.length));
+    var bundled = mergeBundledEdges(related);
+    addKv(dl, "Edges", String(related.length) + (bundled.length !== related.length ? " (" + bundled.length + " shown)" : ""));
     meta.appendChild(dl);
     pane.appendChild(meta);
 
     var edgeSection = el("section");
     edgeSection.appendChild(el("h2", { text: "Connected edges" }));
-    appendList(edgeSection, related.map(function (edge) {
-      var summary = edgeResourceSummary(edge);
+    appendList(edgeSection, bundled.map(function (edge) {
+      var summary = edge.resourceCount ? edgeResourceSummary(edge) : "";
       var conf = edge.confidence != null ? ", confidence " + edge.confidence : "";
       var inferred = edge.inferred ? ", inferred" : "";
+      var count = edge.count > 1 ? " ×" + edge.count : "";
       return (nodeById[edge.from] ? nodeById[edge.from].name : edge.from) + " → " +
-        (nodeById[edge.to] ? nodeById[edge.to].name : edge.to) + " (" + edge.kind +
+        (nodeById[edge.to] ? nodeById[edge.to].name : edge.to) + " (" + edge.kind + count +
         (summary ? ", " + summary : "") + conf + inferred + ")";
     }), "None extracted");
     pane.appendChild(edgeSection);
@@ -988,6 +1155,7 @@
     addKv(dl, "Kind", edge.kind || "—");
     addKv(dl, "From", nodeById[edge.from] ? nodeById[edge.from].name : edge.from);
     addKv(dl, "To", nodeById[edge.to] ? nodeById[edge.to].name : edge.to);
+    addKv(dl, "Count", String(edge.count || 1));
     addKv(dl, "Direction", edge.direction || "forward");
     addKv(dl, "Inferred", edge.inferred ? "yes" : "no");
     addKv(dl, "Confidence", edge.confidence != null ? String(edge.confidence) : "—");
@@ -995,6 +1163,22 @@
     addKv(dl, "Evidence", String(edge.evidenceCount || (edge.evidence || []).length));
     if (edge.contract) addKv(dl, "Contract", edge.contract);
     if (edge.reason) addKv(dl, "Reason", edge.reason);
+    if (edge.members && edge.members.length > 1) {
+      section.appendChild(dl);
+      pane.appendChild(section);
+      var members = el("section");
+      members.appendChild(el("h2", { text: "Merged edges" }));
+      appendList(members, edge.members.map(function (member) {
+        return (member.contract || member.kind || member.id) + (member.evidence && member.evidence[0] ? " · " + member.evidence[0].file + ":" + member.evidence[0].line : "");
+      }), "None");
+      pane.appendChild(members);
+      var evMerged = el("section");
+      evMerged.appendChild(el("h2", { text: "Evidence" }));
+      appendList(evMerged, uniqueStrings((edge.evidence || []).map(function (item) { return item.file + ":" + item.line; })), "No evidence extracted");
+      pane.appendChild(evMerged);
+      pane.appendChild(creditsBlock());
+      return;
+    }
     section.appendChild(dl);
     pane.appendChild(section);
     var resources = el("section");
@@ -1016,7 +1200,7 @@
   function creditsBlock() {
     return el("p", {
       className: "credits",
-      text: "Layout by ELK (EPL-2.0). Type by Inter and JetBrains Mono (OFL). Tech marks from Simple Icons (CC0)."
+      text: "Layout by elkjs 0.12.2 (EPL-2.0). Corresponding source: https://github.com/kieler/elkjs/releases/tag/0.12.2. Type by Inter and JetBrains Mono (OFL). Tech marks from Simple Icons (CC0)."
     });
   }
 

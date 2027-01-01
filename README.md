@@ -58,13 +58,24 @@ Open `vault/atlas.html` in a browser via `file://`. The explorer embeds the grap
 
 ## Explorer
 
-`repo-atlas export-html` writes a single offline HTML file. The graph uses a bundled ELK layered layout, top to bottom, with orthogonal edges and labelled swimlanes for ingestion, processing, storage, serving, and external nodes. Services, datastores, queues, and externals use distinct shapes. Selecting a node highlights upstream and downstream neighbors and opens a details panel with contracts, blast radius, confidence, resource counts, and `file:line` evidence.
+`repo-atlas export-html` writes a single offline HTML file. The graph uses a bundled ELK layered layout, top to bottom, with orthogonal edges and labelled swimlanes. The explorer draws flow from external clients to serving, then processing, then ingestion, with storage at the bottom. Empty layers are omitted. Parallel edges with the same source, target, and kind are drawn once, with a count badge. When several services share a repo or domain folder, they sit inside a compound container. Services, datastores, queues, and externals use distinct shapes. Selecting a node highlights upstream and downstream neighbors and opens a details panel with contracts, blast radius, confidence, resource counts, and `file:line` evidence.
+
+elkjs is embedded under the Eclipse Public License 2.0. Each generated HTML file includes the license notice and a source offer. See `NOTICE.md` and `docs/THIRD_PARTY.md`.
 
 The canvas supports pan, zoom, zoom-to-fit, a minimap, search, and filters for node kind, layer, protocol, edge kind, and inferred edges. Light and dark themes follow `prefers-color-scheme` and a toggle. The current view can be downloaded as SVG or PNG.
 
-![Harbor Market Atlas Explorer in light theme, with the payments service selected and blast radius highlighted](docs/assets/explorer-graph-light.png)
+![Harbor Market Atlas Explorer in light theme, fitted with external, serving, processing, and storage bands](docs/assets/explorer-graph-light.png)
 
 *Harbor Market is a fictional fixture in this repository. The screenshot is a real `export-html` render from the current CLI.*
+
+The Northstar fixture is a monorepo with two services under `services/`, which produces a compound container:
+
+```bash
+node dist/cli.js ingest examples/northstar --out ./vault-northstar
+node dist/cli.js export-html ./vault-northstar
+```
+
+![Northstar Atlas Explorer showing checkout and catalog inside a services compound container](docs/assets/explorer-compound.png)
 
 Try the second fixture the same way:
 

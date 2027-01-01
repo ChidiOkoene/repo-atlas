@@ -48,6 +48,13 @@ export function renderAtlasHtml(source: ExportSource): string {
   const elkPayload = elkGzipBase64();
 
   return `<!DOCTYPE html>
+<!--
+  Atlas Explorer embeds elkjs 0.12.2, Copyright Eclipse contributors.
+  elkjs is licensed under the Eclipse Public License 2.0.
+  Corresponding source: https://github.com/kieler/elkjs/releases/tag/0.12.2
+  Written offer: for three years after this file is distributed, its distributor
+  will provide the corresponding elkjs source on request.
+-->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -89,11 +96,11 @@ export function renderAtlasHtml(source: ExportSource): string {
           <button class="chip" type="button" data-kind="queue" aria-pressed="true">Queues</button>
           <button class="chip" type="button" data-kind="external" aria-pressed="true">Externals</button>
           <span class="sep" aria-hidden="true"></span>
-          <button class="chip" type="button" data-layer="ingestion" aria-pressed="true">Ingestion</button>
-          <button class="chip" type="button" data-layer="processing" aria-pressed="true">Processing</button>
-          <button class="chip" type="button" data-layer="storage" aria-pressed="true">Storage</button>
-          <button class="chip" type="button" data-layer="serving" aria-pressed="true">Serving</button>
           <button class="chip" type="button" data-layer="external" aria-pressed="true">External</button>
+          <button class="chip" type="button" data-layer="serving" aria-pressed="true">Serving</button>
+          <button class="chip" type="button" data-layer="processing" aria-pressed="true">Processing</button>
+          <button class="chip" type="button" data-layer="ingestion" aria-pressed="true">Ingestion</button>
+          <button class="chip" type="button" data-layer="storage" aria-pressed="true">Storage</button>
           <span class="sep" aria-hidden="true"></span>
           <button class="chip" type="button" data-protocol="http" aria-pressed="true">HTTP</button>
           <button class="chip" type="button" data-protocol="grpc" aria-pressed="true">gRPC</button>
