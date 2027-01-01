@@ -104,6 +104,11 @@ export async function readWorkspaceConfig(
   } else if (rec.dbt !== undefined && !dbt) {
     warnings.push(warning("config-parse", "atlas.config.json dbt must be an object", "atlas.config.json"));
   }
+  if (typeof rec.includeTooling === "boolean") {
+    config.includeTooling = rec.includeTooling;
+  } else if (rec.includeTooling !== undefined) {
+    warnings.push(warning("config-parse", "atlas.config.json includeTooling must be a boolean", "atlas.config.json"));
+  }
   return config;
 }
 

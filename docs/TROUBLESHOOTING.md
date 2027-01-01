@@ -26,7 +26,7 @@ Pass a token with `repo` read access. For GitHub HTTPS clones, RepoAtlas injects
 ## Empty or tiny graph
 
 - A Git monorepo with services under `src/<name>/` should list those services after discovery. If you still see one service, check that each service folder has a manifest or a nested Dockerfile.
-- Compose override files (`compose.override.yml`) are read. If a frontend URL lives only in `.env` as `localhost`, the target service must publish that port in Compose.
+- Compose override files (`compose.override.yml`) are read. Mail catchers, browser test runners, DB admin UIs, `dev`/`test` profiles, and services that appear only in override files stay out of the graph unless you pass `--include-tooling` or set `"includeTooling": true` in `atlas.config.json`. If a frontend URL lives only in `.env` as `localhost`, the target service must publish that port in Compose.
 - Kubernetes files must live under a directory whose name starts with `k8s`, `kubernetes`, `manifests`, or `deploy`.
 
 ## Rate limits and large orgs

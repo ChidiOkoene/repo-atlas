@@ -6,14 +6,19 @@ import { extractGrpcClientCalls, extractProtobufContracts, type ProtoServiceRef 
 import { extractTerraform } from "../extractors/terraform.js";
 import { appendAll } from "../util/append.js";
 import { configureScan, pathExists, readText, resetScanRuntime } from "../util/fs.js";
-import { findComposeFiles, parseComposeFile } from "./compose.js";
+import { findComposeFiles, isOverrideComposeFile, parseComposeFile } from "./compose.js";
+import { hiddenToolingServiceNames, type ComposeToolingSighting } from "./tooling.js";
 import { discoverRepos, readWorkspaceConfig } from "./discover.js";
 import { findKubernetesFiles, parseKubernetesFile } from "./kubernetes.js";
 import { findOpenApiFiles, parseOpenApiFile } from "./openapi.js";
 import { extractDbtCalls, extractWorkflowCalls } from "./dataflow.js";
 import { extractSourceCalls } from "./source.js";
 
-export async function ingestWorkspace(workspaceInput: string): Promise<IngestInventory> {
+export interface IngestOptions {
+  includeTooling?: boolean;
+}
+
+export async function ingestWorkspace(workspaceInput: string, options: IngestOptions = {}): Promise<IngestInventory> {
   const workspace = path.resolve(workspaceInput);
   if (!(await pathExists(workspace))) {
     throw new Error(`Workspace not found: ${workspace}`);
@@ -44,6 +49,8 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
   const dependsOn: IngestInventory["dependsOn"] = [];
   const portsByService: Record<string, number[]> = {};
   let composeAliases: Record<string, string> = {};
+  const composeSightings: ComposeToolingSighting[] = [];
+  const includeTooling = options.includeTooling === true || config.includeTooling === true;
 
   const composeRoots = [workspace, ...repos.map((repo) => repo.absPath)];
   for (const composeFile of await findComposeFiles(composeRoots)) {
@@ -55,9 +62,40 @@ export async function ingestWorkspace(workspaceInput: string): Promise<IngestInv
       appendAll(dependsOn, parsed.dependsOn);
       mergePorts(portsByService, parsed.portsByService);
       composeAliases = { ...composeAliases, ...parsed.aliases };
+      const override = isOverrideComposeFile(composeFile);
+      for (const hint of parsed.hints) {
+        composeSightings.push({
+          name: hint.id,
+          image: parsed.imagesByService[hint.id] ?? "",
+          profiles: parsed.profilesByService[hint.id] ?? [],
+          overrideOnly: override,
+          role: hint.role,
+        });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(warning("compose-parse", `Failed to parse Compose file: ${message}`, composeFile));
+    }
+  }
+
+  const hiddenTooling = hiddenToolingServiceNames(composeSightings, includeTooling);
+  if (hiddenTooling.size > 0) {
+    for (let i = hints.length - 1; i >= 0; i -= 1) {
+      const hint = hints[i];
+      if (hint && hiddenTooling.has(hint.id)) {
+        hints.splice(i, 1);
+      }
+    }
+    for (let i = dependsOn.length - 1; i >= 0; i -= 1) {
+      const edge = dependsOn[i];
+      if (edge && (hiddenTooling.has(edge.from) || hiddenTooling.has(edge.to))) {
+        dependsOn.splice(i, 1);
+      }
+    }
+    for (const name of hiddenTooling) {
+      delete envByService[name];
+      delete portsByService[name];
+      delete composeAliases[name];
     }
   }
 

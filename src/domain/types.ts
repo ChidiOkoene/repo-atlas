@@ -264,6 +264,7 @@ export interface WorkspaceConfig {
   testEvidence?: TestEvidenceMode;
   maxFileBytes?: number;
   dbt?: DbtWorkspaceConfig;
+  includeTooling?: boolean;
 }
 
 export interface DiscoveredRepo {
